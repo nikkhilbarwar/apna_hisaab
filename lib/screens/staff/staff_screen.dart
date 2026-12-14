@@ -1,17 +1,16 @@
 import 'dart:io';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
-import 'package:flutter/rendering.dart';
 import 'package:table_calendar/table_calendar.dart';
 import 'package:apna_hisaab/providers/staff_provider.dart';
 import 'package:apna_hisaab/models/staff_model.dart';
 import 'package:apna_hisaab/providers/profile_provider.dart';
-import 'package:apna_hisaab/utils/report_helper.dart';
-import 'package:apna_hisaab/utils/image_helper.dart';
 import 'package:apna_hisaab/services/export_service.dart';
 import 'package:apna_hisaab/core/widgets/app_bottom_sheet.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 class StaffScreen extends StatefulWidget {
   const StaffScreen({super.key});
@@ -23,13 +22,22 @@ class StaffScreen extends StatefulWidget {
 class _StaffScreenState extends State<StaffScreen> {
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
-  int? _expandedIndex;
+
   bool _showDeleted = false;
   String _searchQuery = "";
+  String _selectedRoleFilter = "All Roles";
+  String _selectedStatusFilter = "All"; // "All", "Present Today", "On Leave Today"
+  String _selectedSort = "Name (A-Z)"; // "Name (A-Z)", "Salary (High-Low)", "Payable (High-Low)"
+
+  Map<int, double> _todayLeavesMap = {}; // staffId -> leave type (0: present, 0.5: half, 1.0: leave)
+  bool _isLeavesLoaded = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _loadTodayLeaves();
+    });
   }
 
   @override
@@ -39,21 +47,1006 @@ class _StaffScreenState extends State<StaffScreen> {
     super.dispose();
   }
 
+  Future<void> _loadTodayLeaves() async {
+    final staffProvider = Provider.of<StaffProvider>(context, listen: false);
+    final Map<int, double> map = {};
+    final now = DateTime.now();
+
+    for (var s in staffProvider.staffList) {
+      if (s.id != null) {
+        final leaves = await staffProvider.getStaffLeaves(s.id!);
+        final todayLeave = leaves.firstWhere(
+          (l) => isSameDay(l.date, now),
+          orElse: () => StaffLeaveModel(staffId: -1, date: now, type: 0),
+        );
+        map[s.id!] = todayLeave.type;
+      }
+    }
+
+    if (mounted) {
+      setState(() {
+        _todayLeavesMap = map;
+        _isLeavesLoaded = true;
+      });
+    }
+  }
+
   Color _getRoleColor(String role, Color themeColor) {
     switch (role.toLowerCase()) {
       case 'manager':
-        return Colors.amber.shade700;
+      case 'head cook':
+        return Colors.indigo.shade700;
       case 'chef':
+      case 'cook':
         return Colors.orange.shade700;
       case 'waiter':
+      case 'counter / pos':
         return Colors.blue.shade700;
-      case 'cleaner':
+      case 'helper / prep':
+      case 'helper':
         return Colors.teal.shade700;
-      case 'security':
-        return Colors.indigo.shade700;
       default:
         return themeColor;
     }
+  }
+
+  String _getInitials(String name) {
+    final parts = name.trim().split(' ');
+    if (parts.length >= 2 && parts[0].isNotEmpty && parts[1].isNotEmpty) {
+      return '${parts[0][0]}${parts[1][0]}'.toUpperCase();
+    }
+    if (name.isNotEmpty) {
+      return name.substring(0, math.min(2, name.length)).toUpperCase();
+    }
+    return 'ST';
+  }
+
+  // Dynamic Bell Notification Sheet (Real-Time Events Only)
+  void _showStaffNotificationsSheet(
+    BuildContext context,
+    List<StaffModel> staffList,
+    ProfileProvider profile,
+  ) {
+    final onLeaveStaff = staffList.where((s) => (_todayLeavesMap[s.id] ?? 0.0) == 1.0).toList();
+    final halfDayStaff = staffList.where((s) => (_todayLeavesMap[s.id] ?? 0.0) == 0.5).toList();
+    final hasAlerts = onLeaveStaff.isNotEmpty || halfDayStaff.isNotEmpty;
+
+    AppBottomSheet.show(
+      context: context,
+      profile: profile,
+      title: "Real-Time Staff Alerts",
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (hasAlerts) ...[
+            if (onLeaveStaff.isNotEmpty)
+              ...onLeaveStaff.map((s) => ListTile(
+                    leading: CircleAvatar(
+                        backgroundColor: Colors.red.withValues(alpha: 0.1),
+                        child: const Icon(Icons.event_busy_rounded, color: Colors.red)),
+                    title: Text("${s.name} is On Leave Today", style: TextStyle(fontWeight: FontWeight.bold, color: profile.textColor)),
+                    subtitle: Text("Full Day Leave • ${s.role}", style: TextStyle(color: profile.secondaryTextColor)),
+                    trailing: const Text("Today", style: TextStyle(fontSize: 11, color: Colors.grey)),
+                  )),
+            if (halfDayStaff.isNotEmpty)
+              ...halfDayStaff.map((s) => ListTile(
+                    leading: CircleAvatar(
+                        backgroundColor: Colors.orange.withValues(alpha: 0.1),
+                        child: const Icon(Icons.event_available_rounded, color: Colors.orange)),
+                    title: Text("${s.name} is on Half Day Today", style: TextStyle(fontWeight: FontWeight.bold, color: profile.textColor)),
+                    subtitle: Text("Half Day Leave • ${s.role}", style: TextStyle(color: profile.secondaryTextColor)),
+                    trailing: const Text("Today", style: TextStyle(fontSize: 11, color: Colors.grey)),
+                  )),
+          ] else ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 24.0),
+              child: Column(
+                children: [
+                  Icon(Icons.notifications_none_rounded, size: 48, color: profile.secondaryTextColor.withValues(alpha: 0.4)),
+                  const SizedBox(height: 12),
+                  Text(
+                    "No active staff alerts for today",
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                      color: profile.secondaryTextColor,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    "Staff leaves, shift changes, and clock-ins will appear here in real-time.",
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: profile.secondaryTextColor.withValues(alpha: 0.7),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 16),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: profile.themeColor,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(double.infinity, 48),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+            child: const Text("CLOSE", style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showStaffLoginQrSheet(
+    BuildContext context,
+    StaffModel staff,
+    ProfileProvider profile,
+  ) {
+    final String staffCode =
+        staff.staffCode.isNotEmpty ? staff.staffCode : 'STF_${staff.id}';
+    final String qrPayload =
+        'APNA_HISAAB_STAFF_QR:${profile.licenseKey}:$staffCode:${staff.id}';
+
+    AppBottomSheet.show(
+      context: context,
+      profile: profile,
+      title: "${staff.name}'s Login QR Code",
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            decoration: BoxDecoration(
+              color: profile.themeColor.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Text(
+              "${staff.role.toUpperCase()} • CODE: $staffCode",
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                color: profile.themeColor,
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
+
+          // Display Staff QR Code
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(24),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.08),
+                  blurRadius: 16,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            child: QrImageView(
+              data: qrPayload,
+              version: QrVersions.auto,
+              size: 200.0,
+              backgroundColor: Colors.white,
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          Text(
+            "Have ${staff.name} scan this QR code using their camera from the Staff Login screen to log in instantly.",
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 12,
+              color: profile.secondaryTextColor,
+              height: 1.4,
+            ),
+          ),
+          const SizedBox(height: 24),
+
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: profile.themeColor,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(double.infinity, 48),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+            child: const Text(
+              "DONE",
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showStaffPermissionsSheet(
+    BuildContext context,
+    StaffModel staff,
+    StaffProvider staffProvider,
+    ProfileProvider profile,
+  ) {
+    bool loginEnabled = staff.isLoginEnabled;
+    final codeController = TextEditingController(
+      text: staff.staffCode.isNotEmpty ? staff.staffCode : 'STF_${staff.id}',
+    );
+    final pinController = TextEditingController(text: staff.loginPin);
+
+    Map<String, dynamic> perms = {};
+    try {
+      perms = Map<String, dynamic>.from(
+        jsonDecode(
+          staff.permissions.isNotEmpty
+              ? staff.permissions
+              : '{"can_sale":true,"can_give_discount":false,"can_edit_price":false,"can_delete_order":false,"can_stock":false,"can_manage_items":false,"can_reports":false,"can_manage_staff":false}',
+        ),
+      );
+    } catch (_) {
+      perms = {
+        'can_sale': true,
+        'can_give_discount': false,
+        'can_edit_price': false,
+        'can_delete_order': false,
+        'can_stock': false,
+        'can_manage_items': false,
+        'can_reports': false,
+        'can_manage_staff': false,
+      };
+    }
+
+    AppBottomSheet.show(
+      context: context,
+      profile: profile,
+      title: "Manage ${staff.name}'s Access",
+      child: StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          return SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // Header Staff Pill
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: profile.themeColor.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.badge_outlined,
+                          color: profile.themeColor, size: 20),
+                      const SizedBox(width: 8),
+                      Text(
+                        "${staff.name} (${staff.role})",
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                          color: profile.textColor,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // Master Login Access Switch
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: profile.cardColor,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: profile.themeColor.withValues(alpha: 0.15),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.vpn_key_outlined,
+                              color: profile.themeColor, size: 20),
+                          const SizedBox(width: 10),
+                          const Text(
+                            "Enable Staff Login Access",
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                        ],
+                      ),
+                      Switch.adaptive(
+                        value: loginEnabled,
+                        activeThumbColor: profile.themeColor,
+                        onChanged: (val) {
+                          setSheetState(() => loginEnabled = val);
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                if (loginEnabled) ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: codeController,
+                          decoration: InputDecoration(
+                            labelText: "Staff Code",
+                            prefixIcon: const Icon(Icons.badge_outlined),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextField(
+                          controller: pinController,
+                          keyboardType: TextInputType.number,
+                          decoration: InputDecoration(
+                            labelText: "Login PIN",
+                            prefixIcon: const Icon(Icons.pin_outlined),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+
+                  // PERMISSION GROUPS
+                  const Text(
+                    "POS & BILLING PERMISSIONS",
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.grey,
+                      letterSpacing: 1,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  _permissionToggle(
+                    "Can create Sales & Orders",
+                    perms['can_sale'] ?? false,
+                    (v) => setSheetState(() => perms['can_sale'] = v),
+                    profile.themeColor,
+                  ),
+                  _permissionToggle(
+                    "Can apply Discounts",
+                    perms['can_give_discount'] ?? false,
+                    (v) => setSheetState(() => perms['can_give_discount'] = v),
+                    profile.themeColor,
+                  ),
+                  _permissionToggle(
+                    "Can edit Item Prices",
+                    perms['can_edit_price'] ?? false,
+                    (v) => setSheetState(() => perms['can_edit_price'] = v),
+                    profile.themeColor,
+                  ),
+                  _permissionToggle(
+                    "Can delete Orders",
+                    perms['can_delete_order'] ?? false,
+                    (v) => setSheetState(() => perms['can_delete_order'] = v),
+                    profile.themeColor,
+                  ),
+                  const SizedBox(height: 14),
+
+                  const Text(
+                    "INVENTORY PERMISSIONS",
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.grey,
+                      letterSpacing: 1,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  _permissionToggle(
+                    "Can view Stock",
+                    perms['can_stock'] ?? false,
+                    (v) => setSheetState(() => perms['can_stock'] = v),
+                    profile.themeColor,
+                  ),
+                  _permissionToggle(
+                    "Can add/edit Menu Items",
+                    perms['can_manage_items'] ?? false,
+                    (v) => setSheetState(() => perms['can_manage_items'] = v),
+                    profile.themeColor,
+                  ),
+                  const SizedBox(height: 14),
+
+                  const Text(
+                    "REPORTS & MANAGEMENT",
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.grey,
+                      letterSpacing: 1,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  _permissionToggle(
+                    "Can view Business Reports",
+                    perms['can_reports'] ?? false,
+                    (v) => setSheetState(() => perms['can_reports'] = v),
+                    profile.themeColor,
+                  ),
+                  _permissionToggle(
+                    "Can view/manage Staff",
+                    perms['can_manage_staff'] ?? false,
+                    (v) => setSheetState(() => perms['can_manage_staff'] = v),
+                    profile.themeColor,
+                  ),
+                  const SizedBox(height: 24),
+                ],
+
+                // Save Action Button
+                SizedBox(
+                  width: double.infinity,
+                  height: 50,
+                  child: ElevatedButton(
+                    onPressed: () async {
+                      await staffProvider.updateStaffLoginDetails(
+                        staff.id!,
+                        loginEnabled,
+                        codeController.text.trim(),
+                        pinController.text.trim(),
+                        jsonEncode(perms),
+                      );
+                      if (context.mounted) Navigator.pop(context);
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: profile.themeColor,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    child: const Text(
+                      "SAVE PERMISSIONS",
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  // Shift Management & Shift History Sheet
+  void _showShiftManagementSheet(
+    BuildContext context,
+    StaffModel staff,
+    StaffProvider staffProvider,
+    ProfileProvider profile,
+  ) {
+    final shiftController = TextEditingController(text: staff.shiftInfo);
+
+    List<Map<String, dynamic>> historyList = [];
+    try {
+      if (staff.shiftHistory.isNotEmpty) {
+        historyList = List<Map<String, dynamic>>.from(jsonDecode(staff.shiftHistory));
+      }
+    } catch (_) {}
+
+    AppBottomSheet.show(
+      context: context,
+      profile: profile,
+      title: "Manage ${staff.name}'s Shift",
+      child: StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          return SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // Current Shift Active Box
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: profile.themeColor.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: profile.themeColor.withValues(alpha: 0.2),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.schedule_rounded,
+                          color: profile.themeColor, size: 24),
+                      const SizedBox(width: 12),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            "CURRENT DAILY SHIFT",
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.grey,
+                              letterSpacing: 1,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            staff.shiftInfo,
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w900,
+                              color: profile.themeColor,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 20),
+
+                const Text(
+                  "EDIT SHIFT TIMINGS",
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.grey,
+                    letterSpacing: 1,
+                  ),
+                ),
+                const SizedBox(height: 10),
+
+                // ADAPTIVE PRESET SHIFT CHIPS (Clean in Dark & Light Theme)
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    '8h (9 AM - 5 PM)',
+                    '10h (10 AM - 8 PM)',
+                    '4h (12 PM - 4 PM)',
+                    'Night: 8h (8 PM - 4 AM)',
+                  ].map((preset) {
+                    final isSelected = shiftController.text == preset;
+                    return ActionChip(
+                      label: Text(
+                        preset,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: isSelected ? Colors.white : profile.textColor,
+                        ),
+                      ),
+                      backgroundColor: isSelected
+                          ? profile.themeColor
+                          : profile.themeColor.withValues(alpha: 0.1),
+                      side: BorderSide(
+                        color: isSelected
+                            ? profile.themeColor
+                            : profile.themeColor.withValues(alpha: 0.3),
+                      ),
+                      onPressed: () {
+                        setSheetState(() {
+                          shiftController.text = preset;
+                        });
+                      },
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 14),
+
+                TextField(
+                  controller: shiftController,
+                  style: TextStyle(color: profile.textColor),
+                  decoration: InputDecoration(
+                    labelText: "Custom Shift Description",
+                    hintText: "e.g. 8h (9 AM - 5 PM)",
+                    hintStyle: TextStyle(color: profile.secondaryTextColor.withValues(alpha: 0.5)),
+                    prefixIcon: Icon(Icons.edit_calendar_outlined, color: profile.themeColor),
+                    filled: true,
+                    fillColor: profile.cardColor,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 20),
+
+                // Update Shift & Log Button
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: ElevatedButton(
+                    onPressed: () async {
+                      final newShift = shiftController.text.trim();
+                      if (newShift.isNotEmpty) {
+                        final nowStr = DateFormat('MMM dd, yyyy • hh:mm a').format(DateTime.now());
+                        historyList.insert(0, {
+                          'shift': newShift,
+                          'date': nowStr,
+                          'updatedBy': 'Store Owner',
+                        });
+
+                        staff.shiftInfo = newShift;
+                        staff.shiftHistory = jsonEncode(historyList);
+                        await staffProvider.updateStaff(staff);
+
+                        if (context.mounted) Navigator.pop(context);
+                      }
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: profile.themeColor,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: const Text(
+                      "UPDATE SHIFT & SAVE HISTORY",
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 24),
+
+                // Shift Change History Header
+                Row(
+                  children: const [
+                    Icon(Icons.history_rounded, size: 18, color: Colors.grey),
+                    SizedBox(width: 6),
+                    Text(
+                      "SHIFT CHANGE HISTORY",
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.grey,
+                        letterSpacing: 1,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+
+                if (historyList.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    child: Center(
+                      child: Text(
+                        "No past shift changes recorded yet.",
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: profile.secondaryTextColor,
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  ListView.separated(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    itemCount: historyList.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (context, index) {
+                      final log = historyList[index];
+                      return ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: CircleAvatar(
+                          radius: 14,
+                          backgroundColor:
+                              profile.themeColor.withValues(alpha: 0.1),
+                          child: Icon(Icons.access_time_filled_rounded,
+                              size: 14, color: profile.themeColor),
+                        ),
+                        title: Text(
+                          log['shift'] ?? 'Unknown Shift',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                            color: profile.textColor,
+                          ),
+                        ),
+                        subtitle: Text(
+                          "Updated on ${log['date'] ?? ''}",
+                          style: const TextStyle(fontSize: 11, color: Colors.grey),
+                        ),
+                      );
+                    },
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  // Filter & Sort BottomSheet
+  void _showStaffFilterSheet(BuildContext context, ProfileProvider profile) {
+    AppBottomSheet.show(
+      context: context,
+      profile: profile,
+      title: "Filter & Sort Staff",
+      child: StatefulBuilder(
+        builder: (ctx, setFilterState) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text("STATUS FILTER",
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey, letterSpacing: 1)),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                children: ["All", "Active Only", "Deleted Only"].map((status) {
+                  final isSelected = (_showDeleted && status == "Deleted Only") ||
+                      (!_showDeleted && status == "Active Only") ||
+                      (status == "All");
+                  return ChoiceChip(
+                    label: Text(status, style: TextStyle(color: isSelected ? Colors.white : profile.textColor, fontWeight: FontWeight.bold)),
+                    selected: isSelected,
+                    selectedColor: profile.themeColor,
+                    backgroundColor: profile.themeColor.withValues(alpha: 0.1),
+                    onSelected: (val) {
+                      setFilterState(() {
+                        if (status == "Deleted Only") {
+                          _showDeleted = true;
+                        } else {
+                          _showDeleted = false;
+                        }
+                      });
+                      setState(() {});
+                    },
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 16),
+
+              const Text("ROLE FILTER",
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey, letterSpacing: 1)),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                children: [
+                  'All Roles',
+                  'Head Cook',
+                  'Helper / Prep',
+                  'Counter / POS',
+                  'Cleaner',
+                  'Manager'
+                ].map((role) {
+                  final isSelected = _selectedRoleFilter == role;
+                  return ChoiceChip(
+                    label: Text(role, style: TextStyle(color: isSelected ? Colors.white : profile.textColor, fontWeight: FontWeight.bold)),
+                    selected: isSelected,
+                    selectedColor: profile.themeColor,
+                    backgroundColor: profile.themeColor.withValues(alpha: 0.1),
+                    onSelected: (val) {
+                      setFilterState(() => _selectedRoleFilter = role);
+                      setState(() {});
+                    },
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 16),
+
+              const Text("SORT BY",
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey, letterSpacing: 1)),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                children: [
+                  'Name (A-Z)',
+                  'Salary (High-Low)',
+                  'Payable (High-Low)'
+                ].map((sort) {
+                  final isSelected = _selectedSort == sort;
+                  return ChoiceChip(
+                    label: Text(sort, style: TextStyle(color: isSelected ? Colors.white : profile.textColor, fontWeight: FontWeight.bold)),
+                    selected: isSelected,
+                    selectedColor: profile.themeColor,
+                    backgroundColor: profile.themeColor.withValues(alpha: 0.1),
+                    onSelected: (val) {
+                      setFilterState(() => _selectedSort = sort);
+                      setState(() {});
+                    },
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 24),
+
+              ElevatedButton(
+                onPressed: () => Navigator.pop(context),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: profile.themeColor,
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(double.infinity, 48),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                child: const Text("APPLY FILTERS", style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  // KPI 1: Total Staff Modal
+  void _showTotalStaffDetailsSheet(
+    BuildContext context,
+    List<StaffModel> staffList,
+    ProfileProvider profile,
+  ) {
+    final rolesMap = <String, int>{};
+    for (var s in staffList) {
+      rolesMap[s.role] = (rolesMap[s.role] ?? 0) + 1;
+    }
+
+    AppBottomSheet.show(
+      context: context,
+      profile: profile,
+      title: "Total Staff Summary",
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: profile.themeColor.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text("Active Staff Count", style: TextStyle(fontWeight: FontWeight.bold)),
+                Text("${staffList.length} Members", style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: profile.themeColor)),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          const Align(alignment: Alignment.centerLeft, child: Text("STAFF BREAKDOWN BY ROLE", style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey))),
+          const SizedBox(height: 8),
+          ...rolesMap.entries.map((e) => ListTile(
+                dense: true,
+                leading: CircleAvatar(radius: 12, backgroundColor: profile.themeColor.withValues(alpha: 0.1), child: Text("${e.value}", style: TextStyle(fontSize: 11, color: profile.themeColor, fontWeight: FontWeight.bold))),
+                title: Text(e.key, style: TextStyle(fontWeight: FontWeight.bold, color: profile.textColor)),
+                trailing: Text("${(e.value / math.max(1, staffList.length) * 100).toStringAsFixed(0)}%", style: TextStyle(color: profile.secondaryTextColor)),
+              )),
+          const SizedBox(height: 20),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context),
+            style: ElevatedButton.styleFrom(backgroundColor: profile.themeColor, minimumSize: const Size(double.infinity, 48)),
+            child: const Text("CLOSE", style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // KPI 2: Attendance Summary Sheet
+  void _showAttendanceSummarySheet(
+    BuildContext context,
+    List<StaffModel> staffList,
+    StaffProvider staffProvider,
+    ProfileProvider profile,
+  ) {
+    AppBottomSheet.show(
+      context: context,
+      profile: profile,
+      title: "Today's Attendance Breakdown",
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ...staffList.map((staff) {
+            final leaveType = _todayLeavesMap[staff.id] ?? 0.0;
+
+            String status = "Present Today";
+            Color statusColor = Colors.green;
+            if (leaveType == 1.0) {
+              status = "On Leave";
+              statusColor = Colors.red;
+            } else if (leaveType == 0.5) {
+              status = "Half Day";
+              statusColor = Colors.orange;
+            }
+
+            return ListTile(
+              title: Text(staff.name, style: TextStyle(fontWeight: FontWeight.bold, color: profile.textColor)),
+              subtitle: Text(staff.role, style: TextStyle(fontSize: 12, color: profile.secondaryTextColor)),
+              trailing: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(color: statusColor.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(12)),
+                child: Text(status, style: TextStyle(color: statusColor, fontWeight: FontWeight.bold, fontSize: 11)),
+              ),
+              onTap: () async {
+                await staffProvider.toggleLeave(staff.id!, DateTime.now());
+                await _loadTodayLeaves();
+              },
+            );
+          }),
+          const SizedBox(height: 20),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context),
+            style: ElevatedButton.styleFrom(backgroundColor: profile.themeColor, minimumSize: const Size(double.infinity, 48)),
+            child: const Text("DONE", style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // KPI 3: Payroll Summary Sheet
+  void _showPayrollSummarySheet(
+    BuildContext context,
+    List<StaffModel> staffList,
+    StaffProvider staffProvider,
+    ProfileProvider profile,
+  ) {
+    final double totalNetPayable = staffList.fold(0.0, (sum, s) => sum + staffProvider.calculatePayable(s));
+
+    AppBottomSheet.show(
+      context: context,
+      profile: profile,
+      title: "Pending Salary & Payroll Summary",
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(color: Colors.orange.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(16)),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text("Total Pending Balance", style: TextStyle(fontWeight: FontWeight.bold)),
+                Text("₹${NumberFormat('#,##,###').format(totalNetPayable)}", style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: Colors.orange)),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
+          ElevatedButton.icon(
+            onPressed: () async {
+              await ExportService().exportAllStaffReport(
+                profile.businessName.isNotEmpty ? profile.businessName : 'Apna Hisaab',
+                staffList,
+                staffProvider,
+                range: DateTimeRange(
+                  start: DateTime(DateTime.now().year, DateTime.now().month, 1),
+                  end: DateTime.now(),
+                ),
+              );
+            },
+            icon: const Icon(Icons.picture_as_pdf_outlined, color: Colors.white),
+            label: const Text("EXPORT PAYROLL REPORT (PDF)", style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
+            style: ElevatedButton.styleFrom(backgroundColor: profile.themeColor, minimumSize: const Size(double.infinity, 50)),
+          ),
+          const SizedBox(height: 10),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.grey.shade300, foregroundColor: Colors.black87, minimumSize: const Size(double.infinity, 48)),
+            child: const Text("CLOSE", style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -62,123 +1055,226 @@ class _StaffScreenState extends State<StaffScreen> {
     final profileProvider = Provider.of<ProfileProvider>(context);
     final themeColor = profileProvider.themeColor;
 
-    final filteredStaff =
-        (_showDeleted ? staffProvider.deletedStaff : staffProvider.staffList)
-            .where((s) {
-              final matchesSearch =
-                  s.name.toLowerCase().contains(_searchQuery.toLowerCase()) ||
-                  s.role.toLowerCase().contains(_searchQuery.toLowerCase());
-              return matchesSearch;
-            })
-            .toList();
+    final allActiveStaff = staffProvider.staffList;
+
+    // Load leaves map on first load if empty
+    if (!_isLeavesLoaded && allActiveStaff.isNotEmpty) {
+      _loadTodayLeaves();
+    }
+
+    // Filtering & Sorting
+    var filteredStaff = (_showDeleted ? staffProvider.deletedStaff : allActiveStaff).where((s) {
+      final matchesSearch = s.name.toLowerCase().contains(_searchQuery.toLowerCase()) || s.role.toLowerCase().contains(_searchQuery.toLowerCase());
+      final matchesRole = _selectedRoleFilter == "All Roles" || s.role.toLowerCase() == _selectedRoleFilter.toLowerCase();
+      return matchesSearch && matchesRole;
+    }).toList();
+
+    // Sorting Logic
+    if (_selectedSort == "Salary (High-Low)") {
+      filteredStaff.sort((a, b) => b.monthlySalary.compareTo(a.monthlySalary));
+    } else if (_selectedSort == "Payable (High-Low)") {
+      filteredStaff.sort((a, b) => staffProvider.calculatePayable(b).compareTo(staffProvider.calculatePayable(a)));
+    } else {
+      filteredStaff.sort((a, b) => a.name.compareTo(b.name));
+    }
+
+    final int totalStaffCount = allActiveStaff.length;
+    double totalPendingSalary = 0.0;
+    double presentTodayCount = 0.0;
+
+    for (var staff in allActiveStaff) {
+      totalPendingSalary += staffProvider.calculatePayable(staff);
+      final leaveType = _todayLeavesMap[staff.id] ?? 0.0;
+      if (leaveType == 1.0) {
+        // Full Leave -> Not present
+      } else if (leaveType == 0.5) {
+        presentTodayCount += 0.5;
+      } else {
+        presentTodayCount += 1.0;
+      }
+    }
+
+    final double attendancePercentage = totalStaffCount > 0 ? (presentTodayCount / totalStaffCount * 100) : 0;
+    final bool hasNotifications = _todayLeavesMap.values.any((type) => type > 0);
 
     return Scaffold(
       backgroundColor: profileProvider.scaffoldColor,
       body: CustomScrollView(
         controller: _scrollController,
         slivers: [
+          // 1. Top Bar
           SliverToBoxAdapter(
             child: SafeArea(
               bottom: false,
-              child: _buildTopSummaryCard(staffProvider, profileProvider),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 14.0),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.people_outline_rounded, color: themeColor, size: 28),
+                        const SizedBox(width: 10),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Apna Hisaab',
+                              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: themeColor, letterSpacing: -0.3),
+                            ),
+                            const SizedBox(height: 1),
+                            Text('Staff & Payroll Management', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: profileProvider.secondaryTextColor)),
+                          ],
+                        ),
+                      ],
+                    ),
+                    Row(
+                      children: [
+                        Stack(
+                          children: [
+                            IconButton(
+                              icon: Icon(Icons.notifications_none_rounded, size: 24, color: profileProvider.textColor),
+                              onPressed: () => _showStaffNotificationsSheet(context, allActiveStaff, profileProvider),
+                            ),
+                            if (hasNotifications)
+                              Positioned(
+                                right: 8,
+                                top: 8,
+                                child: Container(
+                                  width: 8,
+                                  height: 8,
+                                  decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(width: 4),
+                        ElevatedButton.icon(
+                          onPressed: () => _showAddEditStaffSheet(context, null),
+                          icon: const Icon(Icons.add, size: 18),
+                          label: const Text('Add Staff', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: themeColor,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                            elevation: 2,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
-          SliverPersistentHeader(
-            pinned: true,
-            delegate: _StickySearchBarDelegate(
-              profileProvider: profileProvider,
-              child: Container(
-                color: profileProvider.scaffoldColor,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 8,
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
+
+          // 2. Search & Filter Bar
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20.0),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: profileProvider.cardColor,
+                        borderRadius: BorderRadius.circular(16),
+                        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 10, offset: const Offset(0, 4))],
+                      ),
                       child: TextField(
                         controller: _searchController,
                         onChanged: (val) => setState(() => _searchQuery = val),
+                        style: TextStyle(fontSize: 14, color: profileProvider.textColor),
                         decoration: InputDecoration(
                           hintText: 'Search staff by name or role...',
-                          prefixIcon: const Icon(Icons.search),
+                          hintStyle: TextStyle(fontSize: 13, color: profileProvider.secondaryTextColor.withValues(alpha: 0.6)),
+                          prefixIcon: Icon(Icons.search, size: 20, color: profileProvider.secondaryTextColor),
                           suffixIcon: _searchQuery.isNotEmpty
                               ? IconButton(
-                                  icon: const Icon(Icons.clear),
+                                  icon: const Icon(Icons.clear, size: 18),
                                   onPressed: () {
                                     _searchController.clear();
                                     setState(() => _searchQuery = "");
                                   },
                                 )
                               : null,
-                          filled: true,
-                          fillColor: profileProvider.cardColor,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(15),
-                            borderSide: BorderSide.none,
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(
-                            vertical: 0,
-                          ),
+                          border: InputBorder.none,
+                          contentPadding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Tooltip(
-                      message: _showDeleted ? 'Show Active' : 'Show Removed',
-                      child: InkWell(
-                        onTap: () =>
-                            setState(() => _showDeleted = !_showDeleted),
-                        borderRadius: BorderRadius.circular(15),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 300),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: _showDeleted
-                                ? Colors.red
-                                : profileProvider.themeColor.withValues(
-                                    alpha: 0.1,
-                                  ),
-                            borderRadius: BorderRadius.circular(15),
-                            boxShadow: _showDeleted
-                                ? [
-                                    BoxShadow(
-                                      color: Colors.red.withValues(alpha: 0.3),
-                                      blurRadius: 10,
-                                      offset: const Offset(0, 4),
-                                    ),
-                                  ]
-                                : [],
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                _showDeleted
-                                    ? Icons.delete_sweep_rounded
-                                    : Icons.group_outlined,
-                                color: _showDeleted
-                                    ? Colors.white
-                                    : profileProvider.themeColor,
-                                size: 20,
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                _showDeleted ? "TRASH" : "ACTIVE",
-                                style: TextStyle(
-                                  color: _showDeleted
-                                      ? Colors.white
-                                      : profileProvider.themeColor,
-                                  fontWeight: FontWeight.w900,
-                                  fontSize: 10,
-                                  letterSpacing: 0.5,
-                                ),
-                              ),
-                            ],
-                          ),
+                  ),
+                  const SizedBox(width: 10),
+                  Container(
+                    decoration: BoxDecoration(
+                      color: profileProvider.cardColor,
+                      borderRadius: BorderRadius.circular(16),
+                      boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 10, offset: const Offset(0, 4))],
+                    ),
+                    child: IconButton(
+                      icon: Icon(
+                        _showDeleted ? Icons.history : Icons.tune_rounded,
+                        color: _showDeleted ? Colors.red : profileProvider.textColor,
+                        size: 22,
+                      ),
+                      onPressed: () => _showStaffFilterSheet(context, profileProvider),
+                      tooltip: 'Filter & Sort',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          // 3. KPI Summary Cards (UNIFORM EQUAL HEIGHT & ALIGNMENT)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.all(20.0),
+              child: IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // Total Staff Card
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () => _showTotalStaffDetailsSheet(context, allActiveStaff, profileProvider),
+                        child: _buildSummaryKpiCard(
+                          title: 'Total Staff',
+                          value: '$totalStaffCount',
+                          icon: Icons.people_alt_outlined,
+                          iconColor: themeColor,
+                          profile: profileProvider,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+
+                    // Present Today Card (DYNAMICALLY UPDATING)
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () => _showAttendanceSummarySheet(context, allActiveStaff, staffProvider, profileProvider),
+                        child: _buildSummaryKpiCard(
+                          title: 'Present Today',
+                          value: '${presentTodayCount % 1 == 0 ? presentTodayCount.toInt() : presentTodayCount} / $totalStaffCount',
+                          badge: '${attendancePercentage.toStringAsFixed(0)}% attendance',
+                          badgeColor: Colors.green,
+                          profile: profileProvider,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+
+                    // Pending Salary Card
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () => _showPayrollSummarySheet(context, allActiveStaff, staffProvider, profileProvider),
+                        child: _buildSummaryKpiCard(
+                          title: 'Pending Salary',
+                          value: '₹${NumberFormat('#,##,###').format(totalPendingSalary)}',
+                          icon: Icons.account_balance_wallet_outlined,
+                          iconColor: Colors.orange.shade800,
+                          profile: profileProvider,
                         ),
                       ),
                     ),
@@ -187,6 +1283,30 @@ class _StaffScreenState extends State<StaffScreen> {
               ),
             ),
           ),
+
+          // 4. Section Title Header
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 4.0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Active Staff & Calculations (${filteredStaff.length})',
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900, color: profileProvider.textColor),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    "Today's Attendance: ${DateFormat('MMM dd').format(DateTime.now())}",
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: profileProvider.secondaryTextColor),
+                  ),
+                  const SizedBox(height: 14),
+                ],
+              ),
+            ),
+          ),
+
+          // 5. Staff Cards List with Real-Time Attendance Badges
           if (filteredStaff.isEmpty)
             SliverFillRemaining(
               hasScrollBody: false,
@@ -194,24 +1314,11 @@ class _StaffScreenState extends State<StaffScreen> {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(
-                      _searchQuery.isNotEmpty
-                          ? Icons.search_off
-                          : Icons.people_outline,
-                      size: 80,
-                      color: profileProvider.secondaryTextColor.withValues(
-                        alpha: 0.2,
-                      ),
-                    ),
-                    const SizedBox(height: 16),
+                    Icon(Icons.people_outline_rounded, size: 70, color: profileProvider.secondaryTextColor.withValues(alpha: 0.4)),
+                    const SizedBox(height: 12),
                     Text(
-                      _searchQuery.isNotEmpty
-                          ? 'No staff found for "$_searchQuery"'
-                          : 'No staff members added',
-                      style: TextStyle(
-                        color: profileProvider.secondaryTextColor,
-                        fontWeight: FontWeight.bold,
-                      ),
+                      _searchQuery.isNotEmpty ? 'No staff found matching "$_searchQuery"' : 'No staff members added yet',
+                      style: TextStyle(color: profileProvider.secondaryTextColor, fontWeight: FontWeight.bold, fontSize: 14),
                     ),
                   ],
                 ),
@@ -219,805 +1326,892 @@ class _StaffScreenState extends State<StaffScreen> {
             )
           else
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
+              padding: const EdgeInsets.symmetric(horizontal: 20.0),
               sliver: SliverList(
-                delegate: SliverChildBuilderDelegate((context, index) {
-                  final staff = filteredStaff[index];
-                  final payable = staffProvider.calculatePayable(staff);
-                  final nextSalaryDate = staffProvider.calculateNextSalaryDate(
-                    staff.joinDate,
-                  );
-                  final isExpanded = _expandedIndex == index;
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) {
+                    final staff = filteredStaff[index];
+                    final payable = staffProvider.calculatePayable(staff);
+                    final leaveType = _todayLeavesMap[staff.id] ?? 0.0;
 
-                  return Card(
-                    margin: const EdgeInsets.only(bottom: 12),
-                    elevation: 0,
-                    color: profileProvider.cardColor,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(20),
-                      side: BorderSide(
-                        color: profileProvider.isDarkMode
-                            ? Colors.white10
-                            : Colors.grey.shade200,
-                      ),
-                    ),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(20),
-                      onTap: () => setState(
-                        () => _expandedIndex = isExpanded ? null : index,
+                    String statusText = "Present";
+                    Color badgeBg = const Color(0xFFE8F5E9);
+                    Color badgeText = const Color(0xFF2E7D32);
+
+                    if (leaveType == 1.0) {
+                      statusText = "On Leave";
+                      badgeBg = const Color(0xFFFFEBEE);
+                      badgeText = const Color(0xFFC62828);
+                    } else if (leaveType == 0.5) {
+                      statusText = "Half Day";
+                      badgeBg = const Color(0xFFFFF3E0);
+                      badgeText = const Color(0xFFE65100);
+                    }
+
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 16),
+                      decoration: BoxDecoration(
+                        color: profileProvider.cardColor,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: profileProvider.isDarkMode ? Colors.white10 : Colors.grey.shade200, width: 1),
+                        boxShadow: [
+                          BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 10, offset: const Offset(0, 4)),
+                        ],
                       ),
                       child: Padding(
                         padding: const EdgeInsets.all(16.0),
-                        child: AnimatedSize(
-                          duration: const Duration(milliseconds: 300),
-                          curve: Curves.easeInOut,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.all(2),
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: themeColor.withValues(
-                                          alpha: 0.2,
-                                        ),
-                                        width: 1.5,
-                                      ),
-                                    ),
-                                    child: CircleAvatar(
-                                      radius: 22,
-                                      backgroundColor: themeColor.withValues(
-                                        alpha: 0.1,
-                                      ),
-                                      backgroundImage:
-                                          (staff.imagePath != null &&
-                                              File(
-                                                staff.imagePath!,
-                                              ).existsSync())
-                                          ? FileImage(File(staff.imagePath!))
-                                          : (staff.imageUrl != null &&
-                                                staff.imageUrl!.isNotEmpty)
-                                          ? (staff.imageUrl!.startsWith(
-                                                  'base64:',
-                                                )
-                                                ? MemoryImage(
-                                                    base64Decode(
-                                                      staff.imageUrl!
-                                                          .replaceFirst(
-                                                            'base64:',
-                                                            '',
-                                                          ),
-                                                    ),
-                                                  )
-                                                : NetworkImage(staff.imageUrl!)
-                                                      as ImageProvider)
-                                          : null,
-                                      child:
-                                          (staff.imagePath == null ||
-                                                  !File(
-                                                    staff.imagePath!,
-                                                  ).existsSync()) &&
-                                              (staff.imageUrl == null ||
-                                                  staff.imageUrl!.isEmpty)
-                                          ? Icon(
-                                              Icons.person,
-                                              color: themeColor,
-                                              size: 24,
-                                            )
-                                          : null,
-                                    ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            // Top Row: Avatar + Name & Role + REAL-TIME ATTENDANCE BADGE
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                // Initials / Avatar Circle
+                                Container(
+                                  width: 48,
+                                  height: 48,
+                                  decoration: BoxDecoration(
+                                    color: themeColor.withValues(alpha: 0.1),
+                                    shape: BoxShape.circle,
+                                    border: Border.all(color: themeColor.withValues(alpha: 0.2), width: 1.5),
                                   ),
-                                  const SizedBox(width: 14),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          staff.name,
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.w900,
-                                            fontSize: 17,
-                                            color: staff.isDeleted == 1
-                                                ? Colors.grey
-                                                : profileProvider.textColor,
-                                            letterSpacing: 0.3,
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(24),
+                                    child: (staff.imagePath != null && File(staff.imagePath!).existsSync())
+                                        ? Image.file(File(staff.imagePath!), fit: BoxFit.cover)
+                                        : Center(
+                                            child: Text(
+                                              _getInitials(staff.name),
+                                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: themeColor),
+                                            ),
                                           ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+
+                                // Staff Name & Role
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        staff.name,
+                                        style: TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w900,
+                                          color: staff.isDeleted == 1 ? Colors.grey : profileProvider.textColor,
                                         ),
-                                        const SizedBox(height: 4),
-                                        Row(
-                                          children: [
-                                            Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 8,
-                                                    vertical: 3,
-                                                  ),
-                                              decoration: BoxDecoration(
-                                                color: _getRoleColor(
-                                                  staff.role,
-                                                  themeColor,
-                                                ).withValues(alpha: 0.15),
-                                                borderRadius:
-                                                    BorderRadius.circular(6),
-                                                border: Border.all(
-                                                  color: _getRoleColor(
-                                                    staff.role,
-                                                    themeColor,
-                                                  ).withValues(alpha: 0.3),
-                                                  width: 0.5,
-                                                ),
-                                              ),
-                                              child: Text(
-                                                staff.role.toUpperCase(),
-                                                style: TextStyle(
-                                                  color: _getRoleColor(
-                                                    staff.role,
-                                                    themeColor,
-                                                  ),
-                                                  fontSize: 9,
-                                                  fontWeight: FontWeight.w900,
-                                                  letterSpacing: 0.5,
-                                                ),
-                                              ),
-                                            ),
-                                            if (staff.isDeleted == 1) ...[
-                                              const SizedBox(width: 8),
-                                              const Text(
-                                                '(DELETED)',
-                                                style: TextStyle(
-                                                  color: Colors.red,
-                                                  fontSize: 8,
-                                                  fontWeight: FontWeight.bold,
-                                                ),
-                                              ),
-                                            ],
-                                            // Upcoming Leave Alert Logic
-                                            Builder(
-                                              builder: (context) {
-                                                final now = DateTime.now();
-                                                return FutureBuilder<
-                                                  List<StaffLeaveModel>
-                                                >(
-                                                  future: staffProvider
-                                                      .getStaffLeaves(
-                                                        staff.id!,
-                                                      ),
-                                                  builder: (context, snapshot) {
-                                                    final leaves =
-                                                        snapshot.data ?? [];
-                                                    final upcoming = leaves
-                                                        .where(
-                                                          (l) =>
-                                                              l.date.isAfter(
-                                                                now,
-                                                              ) &&
-                                                              l.date.isBefore(
-                                                                now.add(
-                                                                  const Duration(
-                                                                    days: 3,
-                                                                  ),
-                                                                ),
-                                                              ),
-                                                        );
-                                                    if (upcoming.isNotEmpty) {
-                                                      return Padding(
-                                                        padding:
-                                                            const EdgeInsets.only(
-                                                              left: 8.0,
-                                                            ),
-                                                        child: Icon(
-                                                          Icons
-                                                              .warning_amber_rounded,
-                                                          size: 14,
-                                                          color: Colors
-                                                              .orange
-                                                              .shade700,
-                                                        ),
-                                                      );
-                                                    }
-                                                    return const SizedBox.shrink();
-                                                  },
-                                                );
-                                              },
-                                            ),
-                                          ],
-                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        staff.role,
+                                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: _getRoleColor(staff.role, themeColor)),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+
+                                // REAL-TIME ATTENDANCE BADGE FOR TODAY (Tapping toggles leave in real time)
+                                GestureDetector(
+                                  onTap: () async {
+                                    await staffProvider.toggleLeave(staff.id!, DateTime.now());
+                                    await _loadTodayLeaves();
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                    decoration: BoxDecoration(color: badgeBg, borderRadius: BorderRadius.circular(16)),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        CircleAvatar(radius: 4, backgroundColor: badgeText),
+                                        const SizedBox(width: 6),
+                                        Text(statusText, style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: badgeText)),
                                       ],
                                     ),
                                   ),
-                                  if (!isExpanded)
-                                    Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.end,
-                                      children: [
-                                        // Owner Login Toggle
-                                        Switch.adaptive(
-                                          value: staff.isLoginEnabled,
-                                          activeColor: themeColor,
-                                          onChanged: (val) {
-                                            staffProvider.updateStaffLoginDetails(
-                                              staff.id!,
-                                              val,
-                                              staff.staffCode,
-                                              staff.loginPin,
-                                              staff.permissions
-                                            );
-                                          },
-                                        ),
-                                        Text(
-                                          'Net Pay',
-                                          style: TextStyle(
-                                            fontSize: 10,
-                                            color: profileProvider
-                                                .secondaryTextColor,
-                                          ),
-                                        ),
-                                        Text(
-                                          '₹${payable.toStringAsFixed(0)}',
-                                          style: TextStyle(
-                                            fontSize: 14,
-                                            fontWeight: FontWeight.bold,
-                                            color: staff.isDeleted == 1
-                                                ? Colors.grey
-                                                : Colors.green,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  const SizedBox(width: 8),
-                                  Icon(
-                                    isExpanded
-                                        ? Icons.keyboard_arrow_up
-                                        : Icons.keyboard_arrow_down,
-                                    color: profileProvider.secondaryTextColor,
-                                    size: 20,
-                                  ),
-                                ],
-                              ),
-                              if (isExpanded) ...[
-                                const Divider(height: 20),
-                                Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Expanded(
-                                      child: Column(
-                                        children: [
-                                          GridView.count(
-                                            shrinkWrap: true,
-                                            physics:
-                                                const NeverScrollableScrollPhysics(),
-                                            crossAxisCount: 2,
-                                            mainAxisSpacing: 8,
-                                            crossAxisSpacing: 8,
-                                            childAspectRatio: 2.8,
-                                            children: [
-                                              _staffInfoTile(
-                                                'Base Salary',
-                                                '₹${staff.monthlySalary.toStringAsFixed(0)}',
-                                                Icons.payments_outlined,
-                                                Colors.blue,
-                                                profileProvider,
-                                              ),
-                                              _staffInfoTile(
-                                                'Total Leaves',
-                                                '${staff.totalLeaves} Days',
-                                                Icons.event_busy_outlined,
-                                                Colors.orange,
-                                                profileProvider,
-                                              ),
-                                              InkWell(
-                                                onTap: staff.isDeleted == 1
-                                                    ? null
-                                                    : () =>
-                                                          _showAdvanceHistorySheet(
-                                                            context,
-                                                            staff,
-                                                          ),
-                                                borderRadius:
-                                                    BorderRadius.circular(10),
-                                                child: _staffInfoTile(
-                                                  'Advance Taken',
-                                                  '₹${staff.advance.toStringAsFixed(0)}',
-                                                  Icons
-                                                      .account_balance_wallet_outlined,
-                                                  Colors.red,
-                                                  profileProvider,
-                                                ),
-                                              ),
-                                              _staffInfoTile(
-                                                'Pay Date',
-                                                DateFormat(
-                                                  'dd MMM',
-                                                ).format(nextSalaryDate),
-                                                Icons.calendar_month_outlined,
-                                                Colors.purple,
-                                                profileProvider,
-                                              ),
-                                            ],
-                                          ),
-                                          const SizedBox(height: 8),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 10,
-                                              vertical: 6,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color:
-                                                  (staff.isDeleted == 1
-                                                          ? Colors.grey
-                                                          : Colors.green)
-                                                      .withValues(alpha: 0.1),
-                                              borderRadius:
-                                                  BorderRadius.circular(10),
-                                            ),
-                                            child: Row(
-                                              children: [
-                                                Expanded(
-                                                  child: Column(
-                                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                                    children: [
-                                                      Text(
-                                                        'NET PAYABLE',
-                                                        style: TextStyle(
-                                                          fontSize: 8,
-                                                          fontWeight: FontWeight.bold,
-                                                          color: staff.isDeleted == 1
-                                                              ? Colors.grey
-                                                              : Colors.green.shade800,
-                                                          letterSpacing: 0.5,
-                                                        ),
-                                                      ),
-                                                      Text(
-                                                        '₹${payable.toStringAsFixed(0)}',
-                                                        style: TextStyle(
-                                                          fontSize: 14,
-                                                          fontWeight: FontWeight.bold,
-                                                          color: staff.isDeleted == 1
-                                                              ? Colors.grey
-                                                              : Colors.green.shade800,
-                                                        ),
-                                                      ),
-                                                    ],
-                                                  ),
-                                                ),
-                                                if (payable > 0 && staff.isDeleted == 0)
-                                                  TextButton.icon(
-                                                    onPressed: () => _showSettleStaffConfirm(
-                                                      context,
-                                                      staffProvider,
-                                                      staff,
-                                                      payable,
-                                                    ),
-                                                    icon: const Icon(Icons.check_circle, size: 16),
-                                                    label: const Text(
-                                                      'SETTLE',
-                                                      style: TextStyle(
-                                                        fontSize: 10,
-                                                        fontWeight: FontWeight.bold,
-                                                      ),
-                                                    ),
-                                                    style: TextButton.styleFrom(
-                                                      foregroundColor: Colors.green.shade800,
-                                                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                                                      backgroundColor: Colors.white.withValues(alpha: 0.5),
-                                                      shape: RoundedRectangleBorder(
-                                                        borderRadius: BorderRadius.circular(8),
-                                                      ),
-                                                    ),
-                                                  ),
-                                              ],
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Container(
-                                      width: 44,
-                                      height: staff.isDeleted == 1 ? 110 : 155,
-                                      decoration: BoxDecoration(
-                                        color: profileProvider.scaffoldColor
-                                            .withValues(alpha: 0.5),
-                                        borderRadius: BorderRadius.circular(12),
-                                      ),
-                                      child: Column(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.spaceEvenly,
-                                        children: [
-                                          if (staff.isDeleted == 0) ...[
-                                            _actionBtn(
-                                              Icons.calendar_month_rounded,
-                                              Colors.orange,
-                                              () => _showLeaveCalendarSheet(
-                                                context,
-                                                staff,
-                                              ),
-                                            ),
-                                            _actionBtn(
-                                              Icons.edit_outlined,
-                                              Colors.blue,
-                                              () => _showStaffBottomSheet(
-                                                context,
-                                                staff: staff,
-                                              ),
-                                            ),
-                                            _actionBtn(
-                                              Icons.delete_outline,
-                                              Colors.red,
-                                              () => _showActionConfirm(
-                                                context,
-                                                staffProvider,
-                                                staff,
-                                              ),
-                                            ),
-                                          ] else ...[
-                                            _actionBtn(
-                                              Icons.restore,
-                                              Colors.green,
-                                              () => staffProvider.restoreStaff(
-                                                staff.id!,
-                                              ),
-                                            ),
-                                            _actionBtn(
-                                              Icons.delete_forever,
-                                              Colors.red,
-                                              () => _showPermanentDeleteConfirm(
-                                                context,
-                                                staffProvider,
-                                                staff,
-                                              ),
-                                            ),
-                                          ],
-                                        ],
-                                      ),
-                                    ),
-                                  ],
                                 ),
                               ],
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  );
-                }, childCount: filteredStaff.length),
-              ),
-            ),
-        ],
-      ),
-      bottomNavigationBar: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
-        decoration: BoxDecoration(
-          color: profileProvider.cardColor,
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.05),
-              blurRadius: 10,
-              offset: const Offset(0, -5),
-            ),
-          ],
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(30)),
-        ),
-        child: SafeArea(
-          child: ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: themeColor,
-              foregroundColor: Colors.white,
-              minimumSize: const Size(double.infinity, 55),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(15),
-              ),
-              elevation: 0,
-            ),
-            onPressed: () => _showStaffBottomSheet(context),
-            icon: const Icon(Icons.person_add_alt_1),
-            label: const Text(
-              'ADD NEW STAFF',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _actionBtn(IconData icon, Color color, VoidCallback? onTap) {
-    return IconButton(
-      icon: Icon(
-        icon,
-        color: onTap == null ? Colors.grey.withValues(alpha: 0.3) : color,
-        size: 18,
-      ),
-      onPressed: onTap,
-      padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-    );
-  }
-
-  Widget _actionChip(String label, IconData icon, Color color, VoidCallback onTap) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(20),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.2),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: color.withValues(alpha: 0.3)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, color: color, size: 14),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: TextStyle(
-                color: color,
-                fontSize: 10,
-                fontWeight: FontWeight.bold,
-                letterSpacing: 0.5,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _exportPayrollReport(BuildContext context, StaffProvider provider, ProfileProvider profile) async {
-    final exportService = ExportService();
-    await exportService.generateMonthlyPayrollReport(
-      profile.businessName,
-      provider.staffList,
-      provider.selectedMonth,
-    );
-  }
-
-  void _showSettleAllConfirm(BuildContext context, StaffProvider provider) async {
-    final profile = Provider.of<ProfileProvider>(context, listen: false);
-    final confirmed = await AppBottomSheet.showAction(
-      context: context,
-      profile: profile,
-      title: 'Settle All Staff?',
-      message: 'This will mark all current net payables as settled for ${DateFormat('MMMM yyyy').format(provider.selectedMonth)}. Are you sure?',
-      confirmLabel: 'SETTLE ALL',
-      isDestructive: false,
-    );
-
-    if (confirmed == true) {
-      for (var staff in provider.staffList) {
-        final payable = provider.calculatePayable(staff);
-        if (payable > 0) {
-          await provider.settleMonth(staff.id!, provider.selectedMonth, payable);
-        }
-      }
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('All staff settled successfully')),
-        );
-      }
-    }
-  }
-
-  void _showSettleStaffConfirm(
-    BuildContext context,
-    StaffProvider provider,
-    StaffModel staff,
-    double payable,
-  ) async {
-    final profile = Provider.of<ProfileProvider>(context, listen: false);
-    final confirmed = await AppBottomSheet.showAction(
-      context: context,
-      profile: profile,
-      title: 'Settle ${staff.name}?',
-      message: 'Confirm payment of ₹${payable.toStringAsFixed(0)} for ${DateFormat('MMMM yyyy').format(provider.selectedMonth)}.',
-      confirmLabel: 'CONFIRM PAYMENT',
-      isDestructive: false,
-    );
-
-    if (confirmed == true) {
-      await provider.settleMonth(staff.id!, provider.selectedMonth, payable);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Settled ${staff.name} successfully')),
-        );
-      }
-    }
-  }
-
-  Widget _buildTopSummaryCard(StaffProvider provider, ProfileProvider profile) {
-    final themeColor = profile.themeColor;
-    return ListenableBuilder(
-      listenable: _scrollController,
-      builder: (context, child) {
-        double offset = 0;
-        if (_scrollController.hasClients) {
-          offset = _scrollController.offset;
-        }
-        double opacity = (1.0 - (offset / 100)).clamp(0.0, 1.0);
-
-        return Opacity(
-          opacity: opacity,
-          child: Container(
-            height: 200, // Increased height for month navigation and actions
-            width: double.infinity,
-            margin: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                colors: [themeColor.withValues(alpha: 0.8), themeColor],
-              ),
-              borderRadius: BorderRadius.circular(24),
-              boxShadow: profile.themeShadow,
-            ),
-            child: opacity > 0.1
-                ? Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      // Month Navigation Row
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          IconButton(
-                            icon: const Icon(Icons.arrow_back_ios, color: Colors.white, size: 18),
-                            onPressed: () {
-                              final prevMonth = DateTime(
-                                provider.selectedMonth.year,
-                                provider.selectedMonth.month - 1,
-                              );
-                              provider.setSelectedMonth(prevMonth);
-                            },
-                          ),
-                          Text(
-                            DateFormat('MMMM yyyy').format(provider.selectedMonth).toUpperCase(),
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w900,
-                              fontSize: 16,
-                              letterSpacing: 1,
                             ),
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.arrow_forward_ios, color: Colors.white, size: 18),
-                            onPressed: () {
-                              final nextMonth = DateTime(
-                                provider.selectedMonth.year,
-                                provider.selectedMonth.month + 1,
-                              );
-                              provider.setSelectedMonth(nextMonth);
-                            },
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 5),
-                      Divider(
-                        color: Colors.white.withValues(alpha: 0.2),
-                        height: 1,
-                      ),
-                      const SizedBox(height: 10),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          _summaryItem(
-                            'Active Workers',
-                            '${provider.staffList.length}',
-                            Colors.white,
-                            Colors.white70,
-                          ),
-                          _summaryItem(
-                            'Total Net Payable',
-                            '₹${provider.totalNetPayable.toStringAsFixed(0)}',
-                            Colors.white,
-                            Colors.white70,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          _actionChip(
-                            'PAYROLL REPORT',
-                            Icons.summarize_outlined,
-                            Colors.white,
-                            () => _exportPayrollReport(context, provider, profile),
-                          ),
-                          if (provider.totalNetPayable > 0) ...[
-                            const SizedBox(width: 12),
-                            _actionChip(
-                              'SETTLE ALL',
-                              Icons.check_circle_outline,
-                              Colors.white,
-                              () => _showSettleAllConfirm(context, provider),
+                            const SizedBox(height: 12),
+
+                            // Dynamic Shift Info & Monthly Salary
+                            Text(
+                              'Shift: ${staff.shiftInfo}  •  Monthly: ₹${NumberFormat('#,##,###').format(staff.monthlySalary)}',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: profileProvider.secondaryTextColor),
+                            ),
+                            const SizedBox(height: 12),
+
+                            // Bottom Financial Summary Box & Action Button
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('Salary:', style: TextStyle(fontSize: 11, color: profileProvider.secondaryTextColor)),
+                                    Text('₹${NumberFormat('#,##,###').format(staff.monthlySalary)}', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: profileProvider.textColor)),
+                                  ],
+                                ),
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('Advance:', style: TextStyle(fontSize: 11, color: profileProvider.secondaryTextColor)),
+                                    Text('₹${NumberFormat('#,##,###').format(staff.advance)}', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: profileProvider.textColor)),
+                                  ],
+                                ),
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('Net Payable:', style: TextStyle(fontSize: 11, color: profileProvider.secondaryTextColor)),
+                                    Text('₹${NumberFormat('#,##,###').format(payable)}', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900, color: staff.isDeleted == 1 ? Colors.grey : profileProvider.textColor)),
+                                  ],
+                                ),
+
+                                // Pay / Details Button
+                                OutlinedButton(
+                                  onPressed: () => _showStaffActionMenu(context, staff, staffProvider, profileProvider),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: themeColor,
+                                    side: BorderSide(color: themeColor.withValues(alpha: 0.5)),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                  ),
+                                  child: const Text('Pay / Details', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                                ),
+                              ],
                             ),
                           ],
-                        ],
+                        ),
                       ),
-                    ],
-                  )
-                : const SizedBox.shrink(),
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _summaryItem(
-    String label,
-    String value,
-    Color valueColor,
-    Color labelColor, {
-    bool isCenter = false,
-  }) {
-    return Column(
-      crossAxisAlignment: isCenter
-          ? CrossAxisAlignment.center
-          : CrossAxisAlignment.start,
-      children: [
-        Text(label, style: TextStyle(color: labelColor, fontSize: 11)),
-        Text(
-          value,
-          style: TextStyle(
-            color: valueColor,
-            fontSize: 18,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _staffInfoTile(
-    String label,
-    String value,
-    IconData icon,
-    Color color,
-    ProfileProvider profile,
-  ) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: profile.scaffoldColor,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: profile.isDarkMode ? Colors.white10 : Colors.grey.shade100,
-        ),
+                    );
+                  },
+                  childCount: filteredStaff.length,
+                ),
+              ),
+            ),
+          const SliverToBoxAdapter(child: SizedBox(height: 80)),
+        ],
       ),
-      child: Row(
+    );
+  }
+
+  // KPI Summary Card Widget (Uniform Equal Height Layout)
+  Widget _buildSummaryKpiCard({
+    required String title,
+    required String value,
+    IconData? icon,
+    Color? iconColor,
+    String? badge,
+    Color? badgeColor,
+    required ProfileProvider profile,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: profile.cardColor,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: profile.isDarkMode ? Colors.white10 : Colors.grey.shade200,
+          width: 1,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.03),
+            blurRadius: 8,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Icon(icon, size: 16, color: color),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Text(
-                  label,
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: profile.secondaryTextColor,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w900,
+                  color: profile.textColor,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (badge != null)
+            Align(
+              alignment: Alignment.bottomLeft,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: (badgeColor ?? Colors.green).withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  badge,
                   style: TextStyle(
-                    fontSize: 8,
-                    color: profile.secondaryTextColor,
-                    fontWeight: FontWeight.w500,
+                    fontSize: 9,
+                    fontWeight: FontWeight.bold,
+                    color: badgeColor ?? Colors.green,
                   ),
                 ),
-                Text(
-                  value,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                    color: profile.textColor,
+              ),
+            )
+          else if (icon != null)
+            Align(
+              alignment: Alignment.bottomRight,
+              child: Icon(icon, size: 18, color: iconColor ?? Colors.grey),
+            )
+          else
+            const SizedBox(height: 18),
+        ],
+      ),
+    );
+  }
+
+  // Staff Action Menu Sheet (Exact match to reference design image)
+  void _showStaffActionMenu(
+    BuildContext context,
+    StaffModel staff,
+    StaffProvider staffProvider,
+    ProfileProvider profile,
+  ) {
+    final staffCode = staff.staffCode.isNotEmpty ? staff.staffCode : 'STF_${staff.id}';
+
+    AppBottomSheet.show(
+      context: context,
+      profile: profile,
+      showHandle: false,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Top Drag Handle & Close Button Row
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const SizedBox(width: 32),
+              Container(
+                width: 38,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade300,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              InkWell(
+                onTap: () => Navigator.pop(context),
+                borderRadius: BorderRadius.circular(20),
+                child: Container(
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    color: profile.isDarkMode
+                        ? Colors.white12
+                        : Colors.grey.shade200.withValues(alpha: 0.8),
+                    shape: BoxShape.circle,
                   ),
-                  overflow: TextOverflow.ellipsis,
+                  child: Icon(Icons.close_rounded,
+                      size: 18,
+                      color: profile.isDarkMode ? Colors.white70 : Colors.black54),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          // Header Profile Card
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: profile.isDarkMode
+                  ? profile.cardColor
+                  : const Color(0xFFF6F8FC),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: profile.isDarkMode
+                    ? Colors.white10
+                    : const Color(0xFFE9ECF5),
+              ),
+            ),
+            child: Row(
+              children: [
+                // Initials / Avatar Circle
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE8EEFC),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                        color: profile.themeColor.withValues(alpha: 0.2),
+                        width: 1.5),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(22),
+                    child: (staff.imagePath != null &&
+                            File(staff.imagePath!).existsSync())
+                        ? Image.file(File(staff.imagePath!), fit: BoxFit.cover)
+                        : Center(
+                            child: Text(
+                              _getInitials(staff.name),
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w900,
+                                color: profile.themeColor,
+                              ),
+                            ),
+                          ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+
+                // Name & Role + Staff ID
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        staff.name,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                          color: profile.textColor,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        "${staff.role} • Staff ID #$staffCode",
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: profile.secondaryTextColor,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        "Manage staff actions, attendance & payroll calculations",
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: profile.secondaryTextColor
+                              .withValues(alpha: 0.8),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
           ),
+          const SizedBox(height: 18),
+
+          // STAFF OPTIONS Title with Accent Bar
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                "STAFF OPTIONS",
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w900,
+                  color: profile.themeColor,
+                  letterSpacing: 1.2,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Container(
+                width: 24,
+                height: 3,
+                decoration: BoxDecoration(
+                  color: profile.themeColor,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+
+          // 1. Show QR Login Code
+          _buildMenuActionCard(
+            icon: Icons.qr_code_2_rounded,
+            iconColor: const Color(0xFF00BFA5),
+            iconBgColor: const Color(0xFFE0F2F1),
+            title: "Show QR Login Code",
+            subtitle: "Staff scans this QR to log in on mobile",
+            onTap: () {
+              Navigator.pop(context);
+              _showStaffLoginQrSheet(context, staff, profile);
+            },
+            profile: profile,
+          ),
+
+          // 2. Manage Access & Permissions
+          _buildMenuActionCard(
+            icon: Icons.shield_outlined,
+            iconColor: const Color(0xFF1E88E5),
+            iconBgColor: const Color(0xFFE3F2FD),
+            title: "Manage Access & Permissions",
+            subtitle: "Enable/disable features & login switches",
+            onTap: () {
+              Navigator.pop(context);
+              _showStaffPermissionsSheet(context, staff, staffProvider, profile);
+            },
+            profile: profile,
+          ),
+
+          // 3. Manage Working Shift
+          _buildMenuActionCard(
+            icon: Icons.schedule_rounded,
+            iconColor: const Color(0xFF8E24AA),
+            iconBgColor: const Color(0xFFF3E5F5),
+            title: "Manage Working Shift",
+            subtitle: "Set daily work hours & view shift history",
+            onTap: () {
+              Navigator.pop(context);
+              _showShiftManagementSheet(context, staff, staffProvider, profile);
+            },
+            profile: profile,
+          ),
+
+          // 4. Record Advance Salary
+          _buildMenuActionCard(
+            icon: Icons.account_balance_wallet_outlined,
+            iconColor: const Color(0xFFFB8C00),
+            iconBgColor: const Color(0xFFFFF3E0),
+            title: "Record Advance Salary",
+            subtitle: "Log advance payment given to staff",
+            onTap: () {
+              Navigator.pop(context);
+              _showAdvanceDialog(context, staff, staffProvider, profile);
+            },
+            profile: profile,
+          ),
+
+          // 5. Attendance & Leaves
+          _buildMenuActionCard(
+            icon: Icons.calendar_month_outlined,
+            iconColor: const Color(0xFF0288D1),
+            iconBgColor: const Color(0xFFE1F5FE),
+            title: "Attendance & Leaves",
+            subtitle: "View calendar and mark leaves",
+            onTap: () {
+              Navigator.pop(context);
+              _showLeaveCalendarSheet(context, staff);
+            },
+            profile: profile,
+          ),
+
+          // 6. Pay Salary / Settle Net Payable
+          _buildMenuActionCard(
+            icon: Icons.payments_outlined,
+            iconColor: const Color(0xFF43A047),
+            iconBgColor: const Color(0xFFE8F5E9),
+            title: "Pay Salary / Settle Net Payable",
+            subtitle: "Clear month balance and record payment",
+            onTap: () {
+              Navigator.pop(context);
+              _showSettlementDialog(context, staff, staffProvider, profile);
+            },
+            profile: profile,
+          ),
+
+          // 7. Edit Staff Details
+          _buildMenuActionCard(
+            icon: Icons.edit_outlined,
+            iconColor: const Color(0xFF3F51B5),
+            iconBgColor: const Color(0xFFE8EAF6),
+            title: "Edit Staff Details",
+            subtitle: "Name, role, shift, monthly salary & contact",
+            onTap: () {
+              Navigator.pop(context);
+              _showAddEditStaffSheet(context, staff);
+            },
+            profile: profile,
+          ),
+
+          // 8. Remove Staff Member
+          _buildMenuActionCard(
+            icon: Icons.delete_outline,
+            iconColor: const Color(0xFFE53935),
+            iconBgColor: const Color(0xFFFFEBEE),
+            title: "Remove Staff Member",
+            subtitle: "Deactivate or delete staff account",
+            onTap: () {
+              Navigator.pop(context);
+              staffProvider.softDeleteStaff(staff.id!);
+            },
+            profile: profile,
+          ),
         ],
+      ),
+    );
+  }
+
+  // Action Menu Card Helper (Exact match to reference design image)
+  Widget _buildMenuActionCard({
+    required IconData icon,
+    required Color iconColor,
+    required Color iconBgColor,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+    required ProfileProvider profile,
+  }) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      decoration: BoxDecoration(
+        color: profile.cardColor,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: profile.isDarkMode ? Colors.white10 : const Color(0xFFECEFF5),
+          width: 1,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.02),
+            blurRadius: 6,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: ListTile(
+        onTap: onTap,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+        leading: Container(
+          width: 42,
+          height: 42,
+          decoration: BoxDecoration(
+            color: profile.isDarkMode ? iconColor.withValues(alpha: 0.2) : iconBgColor,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Icon(icon, color: iconColor, size: 22),
+        ),
+        title: Text(
+          title,
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            fontSize: 14,
+            color: profile.textColor,
+          ),
+        ),
+        subtitle: Text(
+          subtitle,
+          style: TextStyle(
+            fontSize: 11,
+            color: profile.secondaryTextColor,
+          ),
+        ),
+        trailing: Icon(
+          Icons.chevron_right_rounded,
+          color: profile.secondaryTextColor.withValues(alpha: 0.5),
+          size: 20,
+        ),
+      ),
+    );
+  }
+
+  void _showAdvanceDialog(
+    BuildContext context,
+    StaffModel staff,
+    StaffProvider staffProvider,
+    ProfileProvider profile,
+  ) {
+    final amountController = TextEditingController();
+
+    AppBottomSheet.show(
+      context: context,
+      profile: profile,
+      title: "Record Advance for ${staff.name}",
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: amountController,
+            keyboardType: TextInputType.number,
+            style: TextStyle(color: profile.textColor),
+            decoration: InputDecoration(
+              labelText: "Advance Amount (₹)",
+              prefixIcon: const Icon(Icons.payments_outlined),
+              filled: true,
+              fillColor: profile.cardColor,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+          const SizedBox(height: 24),
+          ElevatedButton(
+            onPressed: () async {
+              final amount = double.tryParse(amountController.text) ?? 0.0;
+              if (amount > 0) {
+                await staffProvider.addAdvance(staff.id!, amount);
+                if (context.mounted) Navigator.pop(context);
+              }
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: profile.themeColor,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(double.infinity, 50),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+            child: const Text("ADD ADVANCE", style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showSettlementDialog(
+    BuildContext context,
+    StaffModel staff,
+    StaffProvider staffProvider,
+    ProfileProvider profile,
+  ) {
+    final payable = staffProvider.calculatePayable(staff);
+
+    AppBottomSheet.show(
+      context: context,
+      profile: profile,
+      title: "Settle Salary for ${staff.name}",
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            "Net Payable Balance: ₹${NumberFormat('#,##,###').format(payable)}",
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: profile.textColor),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            "Clicking settle will clear advance records for this month and record salary payment.",
+            textAlign: TextAlign.center,
+            style: TextStyle(color: profile.secondaryTextColor, fontSize: 13),
+          ),
+          const SizedBox(height: 24),
+          ElevatedButton(
+            onPressed: () async {
+              await staffProvider.settleMonth(staff.id!, DateTime.now(), payable);
+              if (context.mounted) Navigator.pop(context);
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.green,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(double.infinity, 50),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+            child: const Text("CONFIRM SETTLEMENT", style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showAddEditStaffSheet(BuildContext context, StaffModel? staff) {
+    final staffProvider = Provider.of<StaffProvider>(context, listen: false);
+    final profileProvider = Provider.of<ProfileProvider>(context, listen: false);
+    final themeColor = profileProvider.themeColor;
+
+    final nameController = TextEditingController(text: staff?.name);
+    final salaryController = TextEditingController(text: staff != null ? staff.monthlySalary.toStringAsFixed(0) : '');
+    final advanceController = TextEditingController(text: staff != null ? staff.advance.toStringAsFixed(0) : '');
+    final contactController = TextEditingController(text: staff?.contact);
+    final codeController = TextEditingController(text: staff?.staffCode);
+    final pinController = TextEditingController(text: staff?.loginPin);
+    final shiftController = TextEditingController(text: staff?.shiftInfo ?? '8h (9 AM - 5 PM)');
+
+    String selectedRole = staff?.role ?? 'Head Cook';
+    DateTime selectedDate = staff?.joinDate ?? DateTime.now();
+    String? currentImagePath = staff?.imagePath;
+    bool isLoginEnabled = staff?.isLoginEnabled ?? false;
+
+    Map<String, dynamic> tempPermissions = {};
+    try {
+      tempPermissions = Map<String, dynamic>.from(
+        jsonDecode(
+          staff?.permissions ?? '{"can_sale":true,"can_give_discount":false,"can_edit_price":false,"can_delete_order":false,"can_stock":false,"can_manage_items":false,"can_reports":false,"can_manage_staff":false}',
+        ),
+      );
+    } catch (_) {}
+
+    AppBottomSheet.show(
+      context: context,
+      profile: profileProvider,
+      title: staff == null ? 'ADD NEW STAFF' : 'EDIT STAFF DETAILS',
+      child: StatefulBuilder(
+        builder: (ctx, setStateSheet) => SingleChildScrollView(
+          child: Column(
+            children: [
+              TextField(
+                controller: nameController,
+                style: TextStyle(color: profileProvider.textColor),
+                decoration: InputDecoration(
+                  labelText: 'Staff Name',
+                  prefixIcon: const Icon(Icons.person_outline),
+                  filled: true,
+                  fillColor: profileProvider.cardColor,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                initialValue: selectedRole,
+                dropdownColor: profileProvider.cardColor,
+                style: TextStyle(color: profileProvider.textColor),
+                decoration: InputDecoration(
+                  labelText: 'Role',
+                  prefixIcon: const Icon(Icons.badge_outlined),
+                  filled: true,
+                  fillColor: profileProvider.cardColor,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                items: ['Head Cook', 'Helper / Prep', 'Counter / POS', 'Cleaner', 'Manager', 'Staff']
+                    .map((role) => DropdownMenuItem(value: role, child: Text(role, style: TextStyle(color: profileProvider.textColor))))
+                    .toList(),
+                onChanged: (val) {
+                  if (val != null) setStateSheet(() => selectedRole = val);
+                },
+              ),
+              const SizedBox(height: 12),
+
+              // Dynamic Shift Selector / Editor Field
+              TextField(
+                controller: shiftController,
+                style: TextStyle(color: profileProvider.textColor),
+                decoration: InputDecoration(
+                  labelText: 'Work Shift (e.g. 8h (9 AM - 5 PM))',
+                  prefixIcon: const Icon(Icons.schedule_outlined),
+                  filled: true,
+                  fillColor: profileProvider.cardColor,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: salaryController,
+                      keyboardType: TextInputType.number,
+                      style: TextStyle(color: profileProvider.textColor),
+                      decoration: InputDecoration(
+                        labelText: 'Monthly Salary (₹)',
+                        prefixIcon: const Icon(Icons.payments_outlined),
+                        filled: true,
+                        fillColor: profileProvider.cardColor,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextField(
+                      controller: advanceController,
+                      keyboardType: TextInputType.number,
+                      style: TextStyle(color: profileProvider.textColor),
+                      decoration: InputDecoration(
+                        labelText: 'Initial Advance (₹)',
+                        prefixIcon: const Icon(Icons.account_balance_wallet_outlined),
+                        filled: true,
+                        fillColor: profileProvider.cardColor,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: contactController,
+                keyboardType: TextInputType.phone,
+                style: TextStyle(color: profileProvider.textColor),
+                decoration: InputDecoration(
+                  labelText: 'Contact Phone',
+                  prefixIcon: const Icon(Icons.phone_outlined),
+                  filled: true,
+                  fillColor: profileProvider.cardColor,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+              ),
+              const SizedBox(height: 20),
+
+              // Login Access Toggle
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: themeColor.withValues(alpha: 0.06),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('Enable Staff Login Access', style: TextStyle(fontWeight: FontWeight.bold, color: profileProvider.textColor)),
+                    Switch.adaptive(
+                      value: isLoginEnabled,
+                      activeThumbColor: themeColor,
+                      onChanged: (val) => setStateSheet(() => isLoginEnabled = val),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 24),
+
+              ElevatedButton(
+                onPressed: () {
+                  if (nameController.text.isNotEmpty) {
+                    final newStaff = StaffModel(
+                      id: staff?.id,
+                      name: nameController.text,
+                      role: selectedRole,
+                      monthlySalary: double.tryParse(salaryController.text) ?? 0,
+                      advance: double.tryParse(advanceController.text) ?? 0,
+                      joinDate: selectedDate,
+                      contact: contactController.text,
+                      totalLeaves: staff?.totalLeaves ?? 0,
+                      imagePath: currentImagePath,
+                      isDeleted: staff?.isDeleted ?? 0,
+                      isLoginEnabled: isLoginEnabled,
+                      staffCode: codeController.text,
+                      loginPin: pinController.text,
+                      permissions: jsonEncode(tempPermissions),
+                      shiftInfo: shiftController.text.trim().isNotEmpty ? shiftController.text.trim() : '8h (9 AM - 5 PM)',
+                    );
+                    if (staff == null) {
+                      staffProvider.addStaff(newStaff);
+                    } else {
+                      staffProvider.updateStaff(newStaff);
+                    }
+                    Navigator.pop(ctx);
+                  }
+                },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: themeColor,
+                  minimumSize: const Size(double.infinity, 50),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                ),
+                child: Text(
+                  staff == null ? 'ADD STAFF MEMBER' : 'SAVE CHANGES',
+                  style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1027,661 +2221,28 @@ class _StaffScreenState extends State<StaffScreen> {
     AppBottomSheet.show(
       context: context,
       profile: profile,
-      title: 'Leave: ${staff.name}',
+      title: "${staff.name}'s Attendance",
       child: _LeaveCalendarWidget(
         staff: staff,
         profile: profile,
         themeColor: profile.themeColor,
-      ),
-    );
-  }
-
-  void _showActionConfirm(
-    BuildContext context,
-    StaffProvider provider,
-    StaffModel staff,
-  ) async {
-    final profile = Provider.of<ProfileProvider>(context, listen: false);
-    final isDeleting = staff.isDeleted == 0;
-
-    final confirmed = await AppBottomSheet.showAction(
-      context: context,
-      profile: profile,
-      title: isDeleting ? 'Remove Staff?' : 'Restore Staff?',
-      message: isDeleting
-          ? 'Are you sure you want to remove "${staff.name}"? They will no longer appear in active totals.'
-          : 'Do you want to restore "${staff.name}" to active staff list?',
-      confirmLabel: isDeleting ? 'REMOVE' : 'RESTORE',
-      isDestructive: isDeleting,
-    );
-
-    if (confirmed == true) {
-      if (isDeleting) {
-        provider.softDeleteStaff(staff.id!);
-      } else {
-        provider.restoreStaff(staff.id!);
-      }
-    }
-  }
-
-  void _showPermanentDeleteConfirm(
-    BuildContext context,
-    StaffProvider provider,
-    StaffModel staff,
-  ) async {
-    final profile = Provider.of<ProfileProvider>(context, listen: false);
-
-    final confirmed = await AppBottomSheet.showAction(
-      context: context,
-      profile: profile,
-      title: 'Permanent Delete?',
-      message:
-          'Are you sure you want to permanently delete "${staff.name}"? This action will also delete all their leave and advance history and cannot be undone.',
-      confirmLabel: 'DELETE FOREVER',
-      isDestructive: true,
-    );
-
-    if (confirmed == true) {
-      provider.permanentDeleteStaff(staff.id!);
-    }
-  }
-
-  void _showAdvanceHistorySheet(BuildContext context, StaffModel staff) {
-    final profileProvider = Provider.of<ProfileProvider>(
-      context,
-      listen: false,
-    );
-    final themeColor = profileProvider.themeColor;
-    final advanceController = TextEditingController();
-
-    AppBottomSheet.show(
-      context: context,
-      profile: profileProvider,
-      title: 'Advance: ${staff.name}',
-      child: StatefulBuilder(
-        builder: (ctx, setStateSheet) => Padding(
-          padding: EdgeInsets.only(
-            bottom: MediaQuery.of(ctx).viewInsets.bottom,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: profileProvider.scaffoldColor,
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: themeColor.withValues(alpha: 0.1)),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: advanceController,
-                        keyboardType: TextInputType.number,
-                        style: TextStyle(
-                          color: profileProvider.textColor,
-                          fontWeight: FontWeight.bold,
-                        ),
-                        decoration: InputDecoration(
-                          hintText: 'Enter amount...',
-                          hintStyle: TextStyle(
-                            color: profileProvider.secondaryTextColor
-                                .withValues(alpha: 0.5),
-                          ),
-                          prefixIcon: Icon(
-                            Icons.currency_rupee_rounded,
-                            color: themeColor,
-                          ),
-                          border: InputBorder.none,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    ElevatedButton(
-                      onPressed: () async {
-                        final amount =
-                            double.tryParse(advanceController.text) ?? 0;
-                        if (amount > 0) {
-                          await Provider.of<StaffProvider>(
-                            context,
-                            listen: false,
-                          ).addAdvance(staff.id!, amount);
-                          advanceController.clear();
-                          setStateSheet(() {}); // Refresh local UI
-                        }
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: themeColor,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        elevation: 0,
-                      ),
-                      child: const Text(
-                        'ADD',
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 24),
-              const Text(
-                'RECENT HISTORY',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w900,
-                  color: Colors.grey,
-                  letterSpacing: 1,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Expanded(
-                child: Consumer<StaffProvider>(
-                  builder: (context, provider, _) {
-                    return FutureBuilder<List<StaffAdvanceModel>>(
-                      future: provider.getStaffAdvances(staff.id!),
-                      builder: (context, snapshot) {
-                        if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
-                          return const Center(child: CircularProgressIndicator());
-                        }
-                        
-                        final advances = snapshot.data ?? [];
-                        if (advances.isEmpty) {
-                          return Center(
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(Icons.history, size: 48, color: profileProvider.secondaryTextColor.withValues(alpha: 0.2)),
-                                const SizedBox(height: 8),
-                                Text(
-                                  'No history found',
-                                  style: TextStyle(color: profileProvider.secondaryTextColor),
-                                ),
-                              ],
-                            ),
-                          );
-                        }
-                        return ListView.builder(
-                          itemCount: advances.length,
-                          padding: EdgeInsets.zero,
-                          itemBuilder: (context, index) {
-                            final adv = advances[index];
-                            final isSettled = adv.status == 'settled';
-                            return Container(
-                              margin: const EdgeInsets.only(bottom: 8),
-                              decoration: BoxDecoration(
-                                color: profileProvider.cardColor,
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: isSettled ? Colors.green.withValues(alpha: 0.1) : Colors.transparent,
-                                ),
-                              ),
-                              child: ListTile(
-                                leading: CircleAvatar(
-                                  backgroundColor: (isSettled ? Colors.green : Colors.red).withValues(alpha: 0.1),
-                                  child: Icon(
-                                    isSettled ? Icons.check_circle_outline : Icons.arrow_downward,
-                                    color: isSettled ? Colors.green : Colors.red,
-                                    size: 16,
-                                  ),
-                                ),
-                                title: Text(
-                                  '${profileProvider.currencySymbol}${adv.amount.toStringAsFixed(0)}',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    color: isSettled ? Colors.green : profileProvider.textColor,
-                                  ),
-                                ),
-                                subtitle: Text(
-                                  DateFormat('dd MMM yyyy, hh:mm a').format(adv.date),
-                                  style: const TextStyle(fontSize: 11),
-                                ),
-                                trailing: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (isSettled)
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: Colors.green.withValues(alpha: 0.1),
-                                          borderRadius: BorderRadius.circular(4),
-                                        ),
-                                        child: const Text('SETTLED', style: TextStyle(fontSize: 9, color: Colors.green, fontWeight: FontWeight.bold)),
-                                      ),
-                                    if (!isSettled)
-                                      IconButton(
-                                        icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
-                                        onPressed: () => _confirmDeleteAdvance(context, provider, adv),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                            );
-                          },
-                        );
-                      },
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
-
-        ),
-      ),
-    );
-  }
-
-  void _confirmDeleteAdvance(
-    BuildContext context,
-    StaffProvider provider,
-    StaffAdvanceModel advance,
-  ) async {
-    final profile = Provider.of<ProfileProvider>(context, listen: false);
-    final confirmed = await AppBottomSheet.showAction(
-      context: context,
-      profile: profile,
-      title: 'Delete Advance?',
-      message: 'This will remove this record permanently.',
-      confirmLabel: 'DELETE',
-      isDestructive: true,
-    );
-    if (confirmed == true) {
-      await provider.deleteAdvance(advance.id!);
-    }
-  }
-
-  void _showStaffBottomSheet(BuildContext context, {StaffModel? staff}) {
-    final staffProvider = Provider.of<StaffProvider>(context, listen: false);
-    final profileProvider = Provider.of<ProfileProvider>(
-      context,
-      listen: false,
-    );
-    final themeColor = profileProvider.themeColor;
-    final nameController = TextEditingController(text: staff?.name);
-    final salaryController = TextEditingController(
-      text: staff?.monthlySalary.toStringAsFixed(0),
-    );
-    final advanceController = TextEditingController(
-      text: staff?.advance.toStringAsFixed(0),
-    );
-    final contactController = TextEditingController(text: staff?.contact);
-    String selectedRole = staff?.role ?? 'Staff';
-    final List<String> roles = [
-      'Staff',
-      'Waiter',
-      'Chef',
-      'Manager',
-      'Cleaner',
-      'Security',
-    ];
-    DateTime selectedDate = staff?.joinDate ?? DateTime.now();
-    String? currentImagePath = staff?.imagePath;
-
-    // Login Control State
-    bool _loginEnabled = staff?.isLoginEnabled ?? false;
-    final _codeController = TextEditingController(text: staff?.staffCode);
-    final _pinController = TextEditingController(text: staff?.loginPin);
-    Map<String, dynamic> _tempPermissions = jsonDecode(staff?.permissions ?? '{"can_sale":true,"can_stock":false,"can_reports":false,"can_manage_staff":false}');
-
-    AppBottomSheet.show(
-      context: context,
-      profile: profileProvider,
-      title: staff == null ? 'Add New Staff' : 'Edit Staff Details',
-      child: StatefulBuilder(
-        builder: (ctx, setStateSheet) => Padding(
-          padding: EdgeInsets.only(
-            bottom: MediaQuery.of(ctx).viewInsets.bottom,
-          ),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const SizedBox(height: 8),
-                Center(
-                  child: Stack(
-                    children: [
-                      CircleAvatar(
-                        radius: 50,
-                        backgroundColor: themeColor.withValues(alpha: 0.1),
-                        backgroundImage:
-                            (currentImagePath != null &&
-                                File(currentImagePath!).existsSync())
-                            ? FileImage(File(currentImagePath!))
-                            : (staff?.imageUrl != null &&
-                                  staff!.imageUrl!.isNotEmpty)
-                            ? (staff.imageUrl!.startsWith('base64:')
-                                  ? MemoryImage(
-                                      base64Decode(
-                                        staff.imageUrl!.replaceFirst(
-                                          'base64:',
-                                          '',
-                                        ),
-                                      ),
-                                    )
-                                  : NetworkImage(staff.imageUrl!)
-                                        as ImageProvider)
-                            : null,
-                        child:
-                            (currentImagePath == null ||
-                                    !File(currentImagePath!).existsSync()) &&
-                                (staff?.imageUrl == null ||
-                                    staff?.imageUrl == "")
-                            ? Icon(Icons.person, size: 50, color: themeColor)
-                            : null,
-                      ),
-                      Positioned(
-                        bottom: 0,
-                        right: 0,
-                        child: GestureDetector(
-                          onTap: () async {
-                            final String? croppedPath =
-                                await ImageHelper.pickAndCropItemIcon(
-                                  context: context,
-                                  themeColor: themeColor,
-                                  isCircle: true,
-                                );
-                            if (croppedPath != null) {
-                              setStateSheet(
-                                () => currentImagePath = croppedPath,
-                              );
-                            }
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: themeColor,
-                              shape: BoxShape.circle,
-                              border: Border.all(color: Colors.white, width: 2),
-                            ),
-                            child: const Icon(
-                              Icons.camera_alt,
-                              color: Colors.white,
-                              size: 20,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 24),
-                _sheetTextField(
-                  nameController,
-                  'Staff Full Name',
-                  Icons.person_outline,
-                  profileProvider,
-                ),
-                const SizedBox(height: 16),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: roles.map((role) {
-                      final isSelected = selectedRole == role;
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: ChoiceChip(
-                          label: Text(role),
-                          selected: isSelected,
-                          onSelected: (val) =>
-                              setStateSheet(() => selectedRole = role),
-                          selectedColor: themeColor,
-                          labelStyle: TextStyle(
-                            color: isSelected
-                                ? Colors.white
-                                : profileProvider.textColor,
-                            fontWeight: isSelected
-                                ? FontWeight.bold
-                                : FontWeight.normal,
-                          ),
-                          backgroundColor: profileProvider.scaffoldColor,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            side: BorderSide.none,
-                          ),
-                          showCheckmark: false,
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _sheetTextField(
-                        salaryController,
-                        'Monthly Salary',
-                        Icons.payments_outlined,
-                        profileProvider,
-                        isNumber: true,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _sheetTextField(
-                        advanceController,
-                        'Initial Advance',
-                        Icons.account_balance_wallet_outlined,
-                        profileProvider,
-                        isNumber: true,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                _sheetTextField(
-                  contactController,
-                  'Contact Number',
-                  Icons.phone_android_outlined,
-                  profileProvider,
-                  isNumber: true,
-                ),
-                const SizedBox(height: 20),
-                InkWell(
-                  onTap: () async {
-                    final date = await ReportHelper.showAppDatePicker(
-                      context,
-                      selectedDate,
-                      themeColor,
-                      lastDate: DateTime.now(),
-                    );
-                    if (date != null) setStateSheet(() => selectedDate = date);
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: profileProvider.scaffoldColor,
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.calendar_month_outlined, color: themeColor),
-                        const SizedBox(width: 12),
-                        Text(
-                          DateFormat('dd MMMM yyyy').format(selectedDate),
-                          style: const TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 24),
-                _buildLoginControlSection(
-                  setStateSheet,
-                  profileProvider,
-                  themeColor,
-                  _loginEnabled,
-                  (v) => _loginEnabled = v,
-                  _codeController,
-                  _pinController,
-                  _tempPermissions,
-                ),
-                const SizedBox(height: 32),
-                ElevatedButton(
-                  onPressed: () {
-                    if (nameController.text.isNotEmpty) {
-                      final newStaff = StaffModel(
-                        id: staff?.id,
-                        name: nameController.text,
-                        role: selectedRole,
-                        monthlySalary:
-                            double.tryParse(salaryController.text) ?? 0,
-                        advance: double.tryParse(advanceController.text) ?? 0,
-                        joinDate: selectedDate,
-                        contact: contactController.text,
-                        totalLeaves: staff?.totalLeaves ?? 0,
-                        imagePath: currentImagePath,
-                        isDeleted: staff?.isDeleted ?? 0,
-                        isLoginEnabled: _loginEnabled,
-                        staffCode: _codeController.text,
-                        loginPin: _pinController.text,
-                        permissions: jsonEncode(_tempPermissions),
-                      );
-                      if (staff == null) {
-                        staffProvider.addStaff(newStaff);
-                      } else {
-                        staffProvider.updateStaff(newStaff);
-                      }
-                      Navigator.pop(ctx);
-                    }
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: themeColor,
-                    minimumSize: const Size(double.infinity, 60),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                  ),
-                  child: Text(
-                    staff == null ? 'ADD STAFF MEMBER' : 'UPDATE DETAILS',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildLoginControlSection(
-    StateSetter setStateSheet,
-    ProfileProvider profileProvider,
-    Color themeColor,
-    bool isEnabled,
-    Function(bool) onToggleEnabled,
-    TextEditingController codeController,
-    TextEditingController pinController,
-    Map<String, dynamic> permissions,
-  ) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: profileProvider.themeColor.withValues(alpha: 0.05),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: themeColor.withValues(alpha: 0.1)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.lock_outline_rounded, color: themeColor, size: 20),
-                  const SizedBox(width: 8),
-                  const Text('Staff Login Access',
-                      style: TextStyle(fontWeight: FontWeight.bold)),
-                ],
-              ),
-              Switch.adaptive(
-                value: isEnabled,
-                activeColor: themeColor,
-                onChanged: (val) => setStateSheet(() => onToggleEnabled(val)),
-              ),
-            ],
-          ),
-          if (isEnabled) ...[
-            const Divider(height: 24),
-            Row(
-              children: [
-                Expanded(
-                  child: _sheetTextField(
-                    codeController,
-                    'Staff Code',
-                    Icons.badge_outlined,
-                    profileProvider,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _sheetTextField(
-                    pinController,
-                    'Login PIN',
-                    Icons.pin_outlined,
-                    profileProvider,
-                    isNumber: true,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            const Text('PERMISSIONS',
-                style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.grey,
-                    letterSpacing: 1)),
-            const SizedBox(height: 8),
-            _permissionToggle(
-                'Can add Sales',
-                permissions['can_sale'] ?? false,
-                (v) => setStateSheet(() => permissions['can_sale'] = v),
-                themeColor),
-            _permissionToggle(
-                'Can view Stock',
-                permissions['can_stock'] ?? false,
-                (v) => setStateSheet(() => permissions['can_stock'] = v),
-                themeColor),
-            _permissionToggle(
-                'Can view Reports',
-                permissions['can_reports'] ?? false,
-                (v) => setStateSheet(() => permissions['can_reports'] = v),
-                themeColor),
-            _permissionToggle(
-                'Can manage Staff',
-                permissions['can_manage_staff'] ?? false,
-                (v) => setStateSheet(() => permissions['can_manage_staff'] = v),
-                themeColor),
-          ],
-        ],
+        onAttendanceUpdated: () => _loadTodayLeaves(),
       ),
     );
   }
 
   Widget _permissionToggle(String label, bool value, Function(bool) onChanged, Color themeColor) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsets.symmetric(vertical: 2),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label, style: const TextStyle(fontSize: 13)),
+          Text(label, style: const TextStyle(fontSize: 12)),
           Transform.scale(
             scale: 0.8,
             child: Switch.adaptive(
               value: value,
-              activeColor: themeColor,
+              activeThumbColor: themeColor,
               onChanged: onChanged,
             ),
           ),
@@ -1689,83 +2250,19 @@ class _StaffScreenState extends State<StaffScreen> {
       ),
     );
   }
-
-  Widget _sheetTextField(
-    TextEditingController controller,
-    String label,
-    IconData icon,
-    ProfileProvider profile, {
-    bool isNumber = false,
-  }) {
-    return TextField(
-      controller: controller,
-      keyboardType: isNumber ? TextInputType.number : TextInputType.text,
-      style: TextStyle(color: profile.textColor),
-      decoration: InputDecoration(
-        labelText: label,
-        prefixIcon: Icon(icon, color: profile.themeColor),
-        filled: true,
-        fillColor: profile.scaffoldColor,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
-          borderSide: BorderSide.none,
-        ),
-      ),
-    );
-  }
-}
-
-class _StickySearchBarDelegate extends SliverPersistentHeaderDelegate {
-  final ProfileProvider profileProvider;
-  final Widget child;
-
-  _StickySearchBarDelegate({
-    required this.profileProvider,
-    required this.child,
-  });
-
-  @override
-  Widget build(
-    BuildContext context,
-    double shrinkOffset,
-    bool overlapsContent,
-  ) {
-    return Container(
-      height: 60,
-      decoration: BoxDecoration(
-        color: profileProvider.scaffoldColor,
-        boxShadow: overlapsContent
-            ? [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.05),
-                  blurRadius: 4,
-                  offset: const Offset(0, 2),
-                ),
-              ]
-            : null,
-      ),
-      child: child,
-    );
-  }
-
-  @override
-  double get maxExtent => 60;
-  @override
-  double get minExtent => 60;
-  @override
-  bool shouldRebuild(covariant SliverPersistentHeaderDelegate oldDelegate) =>
-      true;
 }
 
 class _LeaveCalendarWidget extends StatefulWidget {
   final StaffModel staff;
   final ProfileProvider profile;
   final Color themeColor;
+  final VoidCallback? onAttendanceUpdated;
 
   const _LeaveCalendarWidget({
     required this.staff,
     required this.profile,
     required this.themeColor,
+    this.onAttendanceUpdated,
   });
 
   @override
@@ -1794,7 +2291,7 @@ class _LeaveCalendarWidgetState extends State<_LeaveCalendarWidget> {
       mainAxisSize: MainAxisSize.min,
       children: [
         TableCalendar(
-          firstDay: widget.staff.joinDate, // Allow scrolling back to join date
+          firstDay: widget.staff.joinDate,
           lastDay: DateTime.now().add(const Duration(days: 365)),
           focusedDay: _focusedDay,
           calendarFormat: CalendarFormat.month,
@@ -1809,7 +2306,7 @@ class _LeaveCalendarWidgetState extends State<_LeaveCalendarWidget> {
           calendarStyle: CalendarStyle(
             defaultTextStyle: TextStyle(color: widget.profile.textColor),
             todayDecoration: BoxDecoration(
-              color: widget.themeColor.withValues(alpha: 0.2),
+              color: widget.themeColor.withValues(alpha: 0.15),
               shape: BoxShape.circle,
             ),
             todayTextStyle: TextStyle(
@@ -1817,17 +2314,16 @@ class _LeaveCalendarWidgetState extends State<_LeaveCalendarWidget> {
               fontWeight: FontWeight.bold,
             ),
           ),
-          onPageChanged: (focusedDay) =>
-              setState(() => _focusedDay = focusedDay),
+          onPageChanged: (focusedDay) => setState(() => _focusedDay = focusedDay),
           calendarBuilders: CalendarBuilders(
             defaultBuilder: (context, day, focusedDay) => _buildDayCell(day),
-            todayBuilder: (context, day, focusedDay) =>
-                _buildDayCell(day, isToday: true),
+            todayBuilder: (context, day, focusedDay) => _buildDayCell(day, isToday: true),
           ),
           onDaySelected: (selectedDay, focusedDay) async {
             final provider = Provider.of<StaffProvider>(context, listen: false);
             await provider.toggleLeave(widget.staff.id!, selectedDay);
             await _loadLeaves();
+            widget.onAttendanceUpdated?.call();
           },
         ),
         const SizedBox(height: 20),
@@ -1870,9 +2366,7 @@ class _LeaveCalendarWidgetState extends State<_LeaveCalendarWidget> {
         '${day.day}',
         style: TextStyle(
           color: textColor,
-          fontWeight: (isToday || leave.type > 0)
-              ? FontWeight.bold
-              : FontWeight.normal,
+          fontWeight: (isToday || leave.type > 0) ? FontWeight.bold : FontWeight.normal,
         ),
       ),
     );

@@ -1,26 +1,28 @@
 class StaffModel {
   int? id;
   String name;
-  String role; // Added role field
+  String role;
   double monthlySalary;
   DateTime joinDate;
   String contact;
   double totalLeaves;
   String? imagePath;
-  String? imageUrl; // Added for cloud sync
+  String? imageUrl;
   int isSynced;
-  double advance; // Kept as a runtime-only property
-  double runtimeDeduction = 0.0; // Transient field for accurate calculation
+  double advance;
+  double runtimeDeduction = 0.0;
   int isDeleted;
   DateTime? deletedAt;
   DateTime? updatedAt;
   String? licenseId;
 
-  // New Staff Mode Fields
+  // New Staff Mode & Shift Fields
   bool isLoginEnabled;
   String staffCode;
   String loginPin;
-  String permissions; // JSON string of permissions
+  String permissions;
+  String shiftInfo;
+  String shiftHistory; // Added shift change history field (JSON string)
 
   StaffModel({
     this.id,
@@ -42,6 +44,8 @@ class StaffModel {
     this.staffCode = '',
     this.loginPin = '',
     this.permissions = '{"can_sale":true,"can_stock":false,"can_reports":false,"can_manage_staff":false}',
+    this.shiftInfo = '8h (9 AM - 5 PM)',
+    this.shiftHistory = '[]',
   });
 
   Map<String, dynamic> toMap() {
@@ -64,11 +68,12 @@ class StaffModel {
       'staff_code': staffCode,
       'login_pin': loginPin,
       'permissions': permissions,
+      'shift_info': shiftInfo,
+      'shift_history': shiftHistory,
     };
   }
 
   factory StaffModel.fromMap(Map<String, dynamic> map) {
-    // Helper to safely parse boolean from various types (int, bool, string)
     bool toBool(dynamic value, {bool defaultValue = false}) {
       if (value == null) return defaultValue;
       if (value is bool) return value;
@@ -80,7 +85,6 @@ class StaffModel {
       return defaultValue;
     }
 
-    // Helper to safely parse int from various types
     int? parseInt(dynamic value) {
       if (value == null) return null;
       if (value is num) return value.toInt();
@@ -88,7 +92,6 @@ class StaffModel {
       return int.tryParse(value.toString());
     }
 
-    // Helper to safely parse double from various types
     double parseDouble(dynamic value, double defaultValue) {
       if (value == null) return defaultValue;
       if (value is num) return value.toDouble();
@@ -117,13 +120,13 @@ class StaffModel {
       staffCode: (map['staff_code'] ?? map['staffCode'] ?? map['staff_id'] ?? map['staffId'] ?? '').toString().trim(),
       loginPin: (map['login_pin'] ?? map['loginPin'] ?? map['pin'] ?? '').toString().trim(),
       permissions: map['permissions']?.toString() ?? '{"can_sale":true,"can_stock":false,"can_reports":false,"can_manage_staff":false}',
+      shiftInfo: (map['shift_info'] ?? map['shiftInfo'] ?? '8h (9 AM - 5 PM)').toString().trim(),
+      shiftHistory: (map['shift_history'] ?? map['shiftHistory'] ?? '[]').toString().trim(),
     );
   }
 
   double calculateCurrentPayable(double leaveDeduction) {
     if (monthlySalary <= 0) return 0.0;
-    
-    // deductions = calculated leave deduction + advance
     double net = monthlySalary - leaveDeduction - advance;
     return net < 0 ? 0.0 : net;
   }
@@ -131,10 +134,10 @@ class StaffModel {
 
 class StaffAdvanceModel {
   int? id;
-  int staffId; // Using staffId (CamelCase)
+  int staffId;
   double amount;
   DateTime date;
-  String status; // 'pending' or 'settled'
+  String status;
   int isSynced;
   DateTime? updatedAt;
   String? licenseId;
@@ -153,7 +156,7 @@ class StaffAdvanceModel {
   Map<String, dynamic> toMap() {
     return {
       if (id != null) 'id': id,
-      'staff_id': staffId, // Map to staff_id in DB
+      'staff_id': staffId,
       'amount': amount,
       'date': date.toIso8601String(),
       'status': status,

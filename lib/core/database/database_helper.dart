@@ -187,6 +187,8 @@ class DatabaseHelper {
       await _ensureTableColumn(db, 'staff', 'staff_code', 'TEXT DEFAULT ""');
       await _ensureTableColumn(db, 'staff', 'login_pin', 'TEXT DEFAULT ""');
       await _ensureTableColumn(db, 'staff', 'permissions', 'TEXT DEFAULT "{\\"can_sale\\":true,\\"can_stock\\":false,\\"can_reports\\":false}"');
+      await _ensureTableColumn(db, 'staff', 'shift_info', 'TEXT DEFAULT "8h (9 AM - 5 PM)"');
+      await _ensureTableColumn(db, 'staff', 'shift_history', 'TEXT DEFAULT "[]"');
       
       await _ensureTableColumn(db, 'staff_advance', 'status', 'TEXT DEFAULT "pending"');
     }

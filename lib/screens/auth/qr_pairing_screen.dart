@@ -178,6 +178,7 @@ class _QrPairingScreenState extends State<QrPairingScreen> {
       'staffPermissions': permissions,
     });
 
+    if (!mounted) return;
     final user = FirebaseAuth.instance.currentUser;
     final profile = Provider.of<ProfileProvider>(context, listen: false);
     String effectiveKey = FirebaseService.activeLicenseKey;

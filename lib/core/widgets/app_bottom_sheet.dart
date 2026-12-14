@@ -90,6 +90,7 @@ class AppBottomSheet extends StatelessWidget {
     required Widget child,
     String? title,
     bool isScrollControlled = true,
+    bool showHandle = true,
     EdgeInsetsGeometry? padding,
     bool useHaptic = true,
     Widget? footer,
@@ -106,6 +107,7 @@ class AppBottomSheet extends StatelessWidget {
       builder: (context) => AppBottomSheet(
         profile: profile,
         title: title,
+        showHandle: showHandle,
         padding: padding,
         footer: footer,
         child: child,

@@ -10,7 +10,6 @@ import 'package:apna_hisaab/services/license_service.dart';
 import 'package:apna_hisaab/services/firebase_service.dart';
 import 'package:apna_hisaab/screens/auth/auth_wrapper.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import '../../core/database/database_helper.dart';
 
 // Fallback stub for MobileScanner when package is not in pubspec
 class MobileScannerController {
@@ -83,13 +82,113 @@ class _CompanionLoginScreenState extends State<CompanionLoginScreen> {
       final rawValue = barcode.rawValue?.trim();
       if (rawValue != null && rawValue.isNotEmpty) {
         String code = rawValue;
-        if (code.startsWith('APNA_HISAAB_PAIRING:')) {
+        if (code.startsWith('APNA_HISAAB_STAFF_QR:')) {
+          _processStaffQrCode(code);
+          break;
+        } else if (code.startsWith('APNA_HISAAB_PAIRING:')) {
           code = code.replaceFirst('APNA_HISAAB_PAIRING:', '').trim();
-        }
-        if (code.length == 6 && int.tryParse(code) != null) {
+          if (code.length == 6 && int.tryParse(code) != null) {
+            _processPairingCode(code);
+            break;
+          }
+        } else if (code.length == 6 && int.tryParse(code) != null) {
           _processPairingCode(code);
           break;
         }
+      }
+    }
+  }
+
+  Future<void> _processStaffQrCode(String payload) async {
+    final parts = payload.split(':');
+    if (parts.length < 4) return;
+
+    final licenseKey = parts[1].trim();
+    final staffCode = parts[2].trim();
+    final staffIdStr = parts[3].trim();
+
+    setState(() {
+      _isProcessing = true;
+      _statusText = 'Logging in as staff member ($staffCode)...';
+    });
+
+    try {
+      await LicenseService.ensureAuth();
+
+      // Fetch staff document from Cloud Firestore
+      final docRef = FirebaseFirestore.instance
+          .collection('licenses')
+          .doc(licenseKey)
+          .collection('staff')
+          .doc(staffIdStr);
+
+      final doc = await docRef.get();
+
+      if (!doc.exists) {
+        setState(() {
+          _isProcessing = false;
+          _statusText = null;
+        });
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Staff member not found or revoked.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+
+      final data = doc.data()!;
+      final bool isLoginEnabled = data['is_login_enabled'] == 1 ||
+          data['isLoginEnabled'] == true ||
+          data['login_enabled'] == true;
+
+      if (!isLoginEnabled) {
+        setState(() {
+          _isProcessing = false;
+          _statusText = null;
+        });
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('This staff login has been disabled by the store owner.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+
+      final staffModel = StaffModel.fromMap(data);
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('license_key', licenseKey);
+      FirebaseService.activeLicenseKey = licenseKey;
+
+      if (!mounted) return;
+      final staffAuthProvider = Provider.of<StaffAuthProvider>(context, listen: false);
+      await staffAuthProvider.loginStaff(staffModel, licenseKey);
+      await prefs.setBool('is_companion_device', false);
+
+      if (mounted) {
+        Navigator.pushAndRemoveUntil(
+          context,
+          MaterialPageRoute(builder: (c) => const AuthWrapper()),
+          (route) => false,
+        );
+      }
+    } catch (e) {
+      setState(() {
+        _isProcessing = false;
+        _statusText = null;
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Staff QR Login Error: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
       }
     }
   }
@@ -275,7 +374,7 @@ class _CompanionLoginScreenState extends State<CompanionLoginScreen> {
         debugPrint("Companion profile fetch note: $e");
       }
 
-      // Safely register/update device in connected_devices (silently continue if rules restrict companion write)
+      // Safely register/update device in connected_devices
       try {
         await LicenseService.firestore.collection('connected_devices').doc(code).set({
           'deviceId': code,
@@ -346,7 +445,7 @@ class _CompanionLoginScreenState extends State<CompanionLoginScreen> {
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 20),
                         child: Text(
-                          'Scan Owner\'s QR Code',
+                          'Scan Staff / Owner QR Code',
                           style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: profile.textColor),
                         ),
                       ),
@@ -354,7 +453,7 @@ class _CompanionLoginScreenState extends State<CompanionLoginScreen> {
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 20),
                         child: Text(
-                          'Align the 1:1 QR frame below with the code on the primary device screen.',
+                          'Align the 1:1 QR frame below with the QR code on the primary device screen.',
                           textAlign: TextAlign.center,
                           style: TextStyle(fontSize: 12, color: profile.secondaryTextColor),
                         ),

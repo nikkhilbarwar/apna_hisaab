@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -29,6 +30,7 @@ class _LoginScreenState extends State<LoginScreen>
   late AnimationController _bgAnimationController;
 
   LoginRole _selectedRole = LoginRole.admin;
+  bool _isRegisterMode = false;
   bool _isLoading = false;
   bool _obscurePassword = true;
 
@@ -37,9 +39,10 @@ class _LoginScreenState extends State<LoginScreen>
     super.initState();
     _loadSavedEmail();
 
+    // Continuous Background Floating Animation (4s loop)
     _bgAnimationController = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 4),
+      duration: const Duration(milliseconds: 4000),
     )..repeat(reverse: true);
   }
 
@@ -71,7 +74,7 @@ class _LoginScreenState extends State<LoginScreen>
     await prefs.setString('saved_email', email.trim());
   }
 
-  Future<void> _handleAdminLogin() async {
+  Future<void> _handleEmailAuth() async {
     if (!_formKey.currentState!.validate()) return;
     final profile = Provider.of<ProfileProvider>(context, listen: false);
 
@@ -80,9 +83,12 @@ class _LoginScreenState extends State<LoginScreen>
 
     setState(() => _isLoading = true);
     try {
-      await _authService.loginWithEmail(email, password);
+      if (_isRegisterMode) {
+        await _authService.registerWithEmail(email, password);
+      } else {
+        await _authService.loginWithEmail(email, password);
+      }
 
-      // Save last logged in email for autowrite on next logout
       await _saveLastLoggedInEmail(email);
 
       if (mounted) {
@@ -92,17 +98,52 @@ class _LoginScreenState extends State<LoginScreen>
       }
     } catch (e) {
       if (mounted) {
-        String message = "Authentication failed";
+        String title = _isRegisterMode ? "Registration Failed" : "Login Failed";
+        String message = "Authentication failed. Please try again.";
+        IconData errorIcon = Icons.lock_outline;
+
         if (e is FirebaseAuthException) {
           switch (e.code) {
-            case 'invalid-credential':
             case 'wrong-password':
-            case 'user-not-found':
+              title = "Incorrect Password";
               message =
-                  "Invalid email or password. Please check your credentials.";
+                  "The password you entered is incorrect. Please check your password and try again, or tap 'Forgot Password?' to reset it.";
+              errorIcon = Icons.lock_clock_outlined;
+              break;
+            case 'invalid-credential':
+              title = "Incorrect Password / Email";
+              message =
+                  "The email or password you entered is incorrect. Please verify your credentials and try again.";
+              errorIcon = Icons.lock_outline;
+              break;
+            case 'user-not-found':
+              title = "Account Not Found";
+              message =
+                  "No account exists with this email address. Please check the email or register a new business.";
+              errorIcon = Icons.person_off_outlined;
+              break;
+            case 'email-already-in-use':
+              title = "Email Already Registered";
+              message =
+                  "This email is already registered. Please log in with your password instead.";
+              errorIcon = Icons.mark_email_read_outlined;
+              break;
+            case 'weak-password':
+              title = "Weak Password";
+              message = "Password should be at least 6 characters long.";
+              errorIcon = Icons.warning_amber_rounded;
               break;
             case 'user-disabled':
-              message = "This account has been disabled.";
+              title = "Account Disabled";
+              message =
+                  "This account has been disabled. Please contact support if you think this is a mistake.";
+              errorIcon = Icons.block_rounded;
+              break;
+            case 'too-many-requests':
+              title = "Too Many Attempts";
+              message =
+                  "Too many failed login attempts. Please wait a few minutes or reset your password.";
+              errorIcon = Icons.timer_outlined;
               break;
             default:
               message = e.message ?? "Authentication failed";
@@ -111,11 +152,50 @@ class _LoginScreenState extends State<LoginScreen>
         AppBottomSheet.showAction(
           context: context,
           profile: profile,
-          title: "Login Failed",
+          title: title,
           message: message,
           confirmLabel: "RETRY",
-          icon: Icons.error_outline,
+          icon: errorIcon,
           isDestructive: true,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _handleGoogleSignIn() async {
+    final profile = Provider.of<ProfileProvider>(context, listen: false);
+    setState(() => _isLoading = true);
+    try {
+      final user = await _authService.signInWithGoogle();
+      if (user != null && user.user?.email != null) {
+        await _saveLastLoggedInEmail(user.user!.email!);
+      }
+
+      if (user != null && mounted) {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(builder: (context) => const AuthWrapper()),
+        );
+      } else if (mounted) {
+        AppBottomSheet.showAction(
+          context: context,
+          profile: profile,
+          title: "Google Sign-In",
+          message: "Unable to complete Google authentication.",
+          confirmLabel: "RETRY",
+          icon: Icons.error_outline,
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        AppBottomSheet.showAction(
+          context: context,
+          profile: profile,
+          title: "Google Error",
+          message: e.toString(),
+          confirmLabel: "OK",
+          icon: Icons.error_outline,
         );
       }
     } finally {
@@ -282,12 +362,14 @@ class _LoginScreenState extends State<LoginScreen>
 
     final HSLColor hsl = HSLColor.fromColor(themeColor);
     final Color topGradientColor =
-        hsl.withLightness((hsl.lightness + 0.12).clamp(0.0, 1.0)).toColor();
+        hsl.withLightness((hsl.lightness + 0.18).clamp(0.0, 1.0)).toColor();
 
     return Scaffold(
+      resizeToAvoidBottomInset: true,
+      backgroundColor: const Color(0xFFF7F5FA),
       body: Stack(
         children: [
-          // 1. Dynamic Background Gradient matching App Theme
+          // 1. STACK LAYER 1: Light Theme Soft Background Gradient
           Positioned.fill(
             child: Container(
               decoration: BoxDecoration(
@@ -295,161 +377,167 @@ class _LoginScreenState extends State<LoginScreen>
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
                   colors: [
-                    topGradientColor.withValues(alpha: 0.25),
+                    topGradientColor.withValues(alpha: 0.35),
                     themeColor.withValues(alpha: 0.08),
-                    const Color(0xFFFAF7F5),
+                    const Color(0xFFF7F5FA),
                   ],
                 ),
               ),
             ),
           ),
 
-          // 2. STACK BACKGROUND: Food Cart Image Watermark
+          // 2. STACK LAYER 2: Animated Floating Food & Cart Icons
+          Positioned.fill(
+            child: AnimatedFloatingBackground(
+              animation: _bgAnimationController,
+              themeColor: themeColor,
+            ),
+          ),
+
+          // 3. STACK LAYER 3: Food Cart Hero Image (In Stack Background at top)
           Positioned(
-            top: 40,
+            top: 25,
             left: 0,
             right: 0,
-            child: Opacity(
-              opacity: 0.15, // Subtle watermark background effect
-              child: Image.asset(
-                'assets/app_image/foodcart.png',
-                height: 240,
-                fit: BoxFit.contain,
-                errorBuilder: (context, error, stackTrace) =>
-                    const SizedBox.shrink(),
+            child: Center(
+              child: SizedBox(
+                height: 130,
+                child: Image.asset(
+                  'assets/app_image/foodcart.png',
+                  fit: BoxFit.contain,
+                  errorBuilder: (context, error, stackTrace) => Icon(
+                    Icons.storefront_rounded,
+                    size: 70,
+                    color: themeColor,
+                  ),
+                ),
               ),
             ),
           ),
 
-          // 3. Foreground Content View
+          // 4. STACK LAYER 4: Main Adaptive Layout (Shrinks to fit screen by default, scrollable when keypad opens)
           SafeArea(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 20.0),
-              child: Column(
-                children: [
-                  const SizedBox(height: 12),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final bool isKeyboardOpen =
+                    MediaQuery.of(context).viewInsets.bottom > 0;
+                final bool isSmallScreen = constraints.maxHeight < 680;
 
-                  // Compact Header (Logo + Title + Subtitle)
-                  Column(
-                    children: [
-                      // App Logo Icon
-                      Container(
-                        width: 58,
-                        height: 58,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          boxShadow: [
-                            BoxShadow(
-                              color: themeColor.withValues(alpha: 0.2),
-                              blurRadius: 12,
-                              offset: const Offset(0, 4),
-                            ),
-                          ],
-                        ),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(16),
-                          child: Image.asset(
-                            'assets/icon/app_icon.png',
-                            fit: BoxFit.contain,
-                            errorBuilder: (context, error, stackTrace) => Icon(
-                              Icons.storefront_rounded,
-                              size: 32,
+                return SingleChildScrollView(
+                  physics: isKeyboardOpen
+                      ? const BouncingScrollPhysics()
+                      : const ClampingScrollPhysics(),
+                  padding: const EdgeInsets.symmetric(horizontal: 18.0),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: constraints.maxHeight,
+                    ),
+                    child: IntrinsicHeight(
+                      child: Column(
+                        children: [
+                          // Space for Food Cart Image in Layer 3
+                          SizedBox(height: isSmallScreen ? 120 : 145),
+
+                          // Transparent Header Texts
+                          Text(
+                            'Apna Hisaab',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: isSmallScreen ? 22 : 26,
+                              fontWeight: FontWeight.w900,
                               color: themeColor,
+                              letterSpacing: -0.5,
                             ),
                           ),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-
-                      // App Title
-                      Text(
-                        'Apna Hisaab',
-                        style: TextStyle(
-                          fontSize: 24,
-                          fontWeight: FontWeight.w900,
-                          color: themeColor,
-                          letterSpacing: -0.5,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-
-                      // Subtitle
-                      const Text(
-                        'Food Cart Management & POS',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: Colors.grey,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-
-                      // Welcome Text
-                      Text(
-                        "Welcome Back!",
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w900,
-                          color: profile.textColor,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        "Log in to manage your cart, orders & staff",
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: profile.secondaryTextColor,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-
-                  // Form Card Container
-                  Card(
-                    elevation: 5,
-                    shadowColor: Colors.black.withValues(alpha: 0.08),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    color: Colors.white,
-                    child: Padding(
-                      padding: const EdgeInsets.all(18.0),
-                      child: _selectedRole == LoginRole.admin
-                          ? _buildAdminForm(profile, themeColor)
-                          : _buildStaffPairingView(profile, themeColor),
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-
-                  // Footer Support Link Only
-                  GestureDetector(
-                    onTap: _showSupportDialog,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(
-                          "Need help? ",
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: profile.secondaryTextColor,
+                          const SizedBox(height: 2),
+                          const Text(
+                            'Food Cart Management & POS',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.black54,
+                            ),
                           ),
-                        ),
-                        Text(
-                          "Contact support",
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
-                            color: themeColor,
-                            decoration: TextDecoration.underline,
+                          const SizedBox(height: 10),
+
+                          // Welcome Section
+                          Text(
+                            _isRegisterMode ? "Create Account" : "Welcome Back!",
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: isSmallScreen ? 16 : 18,
+                              fontWeight: FontWeight.w900,
+                              color: profile.textColor,
+                            ),
                           ),
-                        ),
-                      ],
+                          const SizedBox(height: 2),
+                          Text(
+                            _isRegisterMode
+                                ? "Register to manage your cart, orders & staff"
+                                : "Log in to manage your cart, orders & staff",
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: profile.secondaryTextColor,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+
+                          // Main Card Container (Stretches smoothly to fit screen when keyboard closed)
+                          Expanded(
+                            child: Card(
+                              elevation: 6,
+                              margin: EdgeInsets.zero,
+                              shadowColor: Colors.black.withValues(alpha: 0.08),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(24),
+                              ),
+                              color: Colors.white,
+                              child: Padding(
+                                padding: const EdgeInsets.all(18.0),
+                                child: _selectedRole == LoginRole.admin
+                                    ? _buildAdminForm(profile, themeColor)
+                                    : _buildStaffPairingView(profile, themeColor),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+
+                          // Footer Support Link outside card
+                          GestureDetector(
+                            onTap: _showSupportDialog,
+                            child: Padding(
+                              padding: const EdgeInsets.only(bottom: 10.0),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    "Need help? ",
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: profile.secondaryTextColor,
+                                    ),
+                                  ),
+                                  Text(
+                                    "Contact support",
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                      color: themeColor,
+                                      decoration: TextDecoration.underline,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                  const SizedBox(height: 24),
-                ],
-              ),
+                );
+              },
             ),
           ),
         ],
@@ -457,7 +545,7 @@ class _LoginScreenState extends State<LoginScreen>
     );
   }
 
-  // Admin Login Form Widget (Email & Password -> Login As Selector -> Login Button)
+  // Admin Login / Register Form Widget matching screenshot exactly
   Widget _buildAdminForm(ProfileProvider profile, Color themeColor) {
     return Form(
       key: _formKey,
@@ -468,7 +556,7 @@ class _LoginScreenState extends State<LoginScreen>
           Text(
             "Email Address",
             style: TextStyle(
-              fontSize: 12,
+              fontSize: 13,
               fontWeight: FontWeight.bold,
               color: profile.textColor,
             ),
@@ -477,8 +565,10 @@ class _LoginScreenState extends State<LoginScreen>
           TextFormField(
             controller: _emailController,
             keyboardType: TextInputType.emailAddress,
+            style: const TextStyle(fontSize: 14),
             decoration: InputDecoration(
               hintText: "Enter registered email",
+              hintStyle: const TextStyle(fontSize: 13, color: Colors.grey),
               prefixIcon: Icon(Icons.email_outlined, color: themeColor, size: 20),
               filled: true,
               fillColor: const Color(0xFFF9F9FB),
@@ -494,7 +584,7 @@ class _LoginScreenState extends State<LoginScreen>
               ),
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: themeColor, width: 2),
+                borderSide: BorderSide(color: themeColor, width: 1.5),
               ),
             ),
             validator: (val) {
@@ -507,23 +597,42 @@ class _LoginScreenState extends State<LoginScreen>
               return null;
             },
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 16),
 
-          // 2. Password Field
-          Text(
-            "Password",
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.bold,
-              color: profile.textColor,
-            ),
+          // 2. Password Field with Forgot Password on Right
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                "Password",
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.bold,
+                  color: profile.textColor,
+                ),
+              ),
+              if (!_isRegisterMode)
+                GestureDetector(
+                  onTap: _showForgotPasswordDialog,
+                  child: Text(
+                    "Forgot Password?",
+                    style: TextStyle(
+                      color: themeColor,
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+            ],
           ),
           const SizedBox(height: 6),
           TextFormField(
             controller: _passwordController,
             obscureText: _obscurePassword,
+            style: const TextStyle(fontSize: 14),
             decoration: InputDecoration(
               hintText: "••••••••",
+              hintStyle: const TextStyle(fontSize: 13, color: Colors.grey),
               prefixIcon: Icon(Icons.lock_outline, color: themeColor, size: 20),
               suffixIcon: IconButton(
                 icon: Icon(
@@ -550,7 +659,7 @@ class _LoginScreenState extends State<LoginScreen>
               ),
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: themeColor, width: 2),
+                borderSide: BorderSide(color: themeColor, width: 1.5),
               ),
             ),
             validator: (val) {
@@ -560,71 +669,51 @@ class _LoginScreenState extends State<LoginScreen>
               return null;
             },
           ),
+          const SizedBox(height: 16),
 
-          // Forgot Password Option
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton(
-              onPressed: _showForgotPasswordDialog,
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              child: Text(
-                "Forgot Password?",
-                style: TextStyle(
-                  color: themeColor,
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
-                ),
+          // 3. "LOGIN AS:" SELECTOR (Shown only in Login mode, hidden in Register mode)
+          if (!_isRegisterMode) ...[
+            Text(
+              "Login as:",
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.bold,
+                color: profile.textColor,
               ),
             ),
-          ),
-          const SizedBox(height: 14),
-
-          // 3. "LOGIN AS:" SELECTOR MOVED BELOW TEXTFIELDS AS REQUESTED
-          Text(
-            "Login as:",
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.bold,
-              color: profile.textColor,
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: _buildRoleSelectorTile(
+                    role: LoginRole.admin,
+                    title: "Owner / Admin",
+                    icon: Icons.workspace_premium_rounded,
+                    themeColor: themeColor,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _buildRoleSelectorTile(
+                    role: LoginRole.staff,
+                    title: "Staff",
+                    icon: Icons.badge_outlined,
+                    themeColor: themeColor,
+                  ),
+                ),
+              ],
             ),
-          ),
-          const SizedBox(height: 8),
+            const SizedBox(height: 20),
+          ],
 
-          Row(
-            children: [
-              Expanded(
-                child: _buildRoleSelectorTile(
-                  role: LoginRole.admin,
-                  title: "Cart Owner / Admin",
-                  icon: Icons.workspace_premium_rounded,
-                  themeColor: themeColor,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _buildRoleSelectorTile(
-                  role: LoginRole.staff,
-                  title: "Cart Staff / Cashier",
-                  icon: Icons.badge_outlined,
-                  themeColor: themeColor,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 20),
-
-          // 4. Main Login Button
+          // 4. Main Action Button (Login to Apna Hisaab / Register Account)
           _isLoading
               ? Center(child: CircularProgressIndicator(color: themeColor))
               : SizedBox(
                   width: double.infinity,
-                  height: 48,
+                  height: 50,
                   child: ElevatedButton(
-                    onPressed: _handleAdminLogin,
+                    onPressed: _handleEmailAuth,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: themeColor,
                       foregroundColor: Colors.white,
@@ -633,28 +722,117 @@ class _LoginScreenState extends State<LoginScreen>
                       ),
                       elevation: 2,
                     ),
-                    child: const Row(
+                    child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Text(
-                          "Login to Apna Hisaab",
-                          style: TextStyle(
+                          _isRegisterMode
+                              ? "Register Account"
+                              : "Login to Apna Hisaab",
+                          style: const TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.bold,
                           ),
                         ),
-                        SizedBox(width: 8),
-                        Icon(Icons.arrow_forward_rounded, size: 18),
+                        const SizedBox(width: 8),
+                        const Icon(Icons.arrow_forward_rounded, size: 18),
                       ],
                     ),
                   ),
                 ),
+          const SizedBox(height: 16),
+
+          // 5. OR DIVIDER
+          const Row(
+            children: [
+              Expanded(child: Divider()),
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: 10.0),
+                child: Text(
+                  "OR",
+                  style: TextStyle(
+                    color: Colors.grey,
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              Expanded(child: Divider()),
+            ],
+          ),
+          const SizedBox(height: 16),
+
+          // 6. Google Auth Button (Sign in with Google / Register via Google)
+          SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: OutlinedButton.icon(
+              onPressed: _isLoading ? null : _handleGoogleSignIn,
+              icon: Image.network(
+                'https://www.gstatic.com/marketing-cms/assets/images/d5/dc/cfe9ce8b4425b410b49b7f2dd3f3/g.webp=s96-fcrop64=1,00000000ffffffff-rw',
+                height: 20,
+                errorBuilder: (context, error, stackTrace) =>
+                    const Icon(Icons.g_mobiledata_rounded, size: 24),
+              ),
+              label: Text(
+                _isRegisterMode ? "Register via Google" : "Sign in with Google",
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.black87,
+                ),
+              ),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.black87,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                side: BorderSide(color: Colors.grey.shade300),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // 7. Registration Toggle Link inside Card
+          Center(
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  _isRegisterMode
+                      ? "Already have an account? "
+                      : "New to Apna Hisaab? ",
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: profile.secondaryTextColor,
+                  ),
+                ),
+                GestureDetector(
+                  onTap: () {
+                    setState(() {
+                      _isRegisterMode = !_isRegisterMode;
+                    });
+                  },
+                  child: Text(
+                    _isRegisterMode
+                        ? "Login here"
+                        : "Register your business",
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: themeColor,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
   }
 
-  // Staff Pairing View Widget (Selector -> QR Notice -> Scan Button)
+  // Staff Pairing View Widget
   Widget _buildStaffPairingView(ProfileProvider profile, Color themeColor) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -663,7 +841,7 @@ class _LoginScreenState extends State<LoginScreen>
         Text(
           "Login as:",
           style: TextStyle(
-            fontSize: 12,
+            fontSize: 13,
             fontWeight: FontWeight.bold,
             color: profile.textColor,
           ),
@@ -675,16 +853,16 @@ class _LoginScreenState extends State<LoginScreen>
             Expanded(
               child: _buildRoleSelectorTile(
                 role: LoginRole.admin,
-                title: "Cart Owner / Admin",
+                title: "Owner / Admin",
                 icon: Icons.workspace_premium_rounded,
                 themeColor: themeColor,
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 10),
             Expanded(
               child: _buildRoleSelectorTile(
                 role: LoginRole.staff,
-                title: "Cart Staff / Cashier",
+                title: "Staff",
                 icon: Icons.badge_outlined,
                 themeColor: themeColor,
               ),
@@ -806,7 +984,7 @@ class _LoginScreenState extends State<LoginScreen>
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
             color: isSelected ? themeColor : Colors.grey.shade300,
-            width: isSelected ? 2.0 : 1.0,
+            width: isSelected ? 1.5 : 1.0,
           ),
         ),
         child: Row(
@@ -836,4 +1014,89 @@ class _LoginScreenState extends State<LoginScreen>
       ),
     );
   }
+}
+
+// Widget for Animated Floating Background Food Cart Icons
+class AnimatedFloatingBackground extends StatelessWidget {
+  final AnimationController animation;
+  final Color themeColor;
+
+  const AnimatedFloatingBackground({
+    super.key,
+    required this.animation,
+    required this.themeColor,
+  });
+
+  static const List<_BgIconData> _iconItems = [
+    _BgIconData(Icons.fastfood_rounded, Offset(0.06, 0.03), 26, 0.25),
+    _BgIconData(Icons.local_pizza_rounded, Offset(0.85, 0.04), 28, 0.25),
+    _BgIconData(Icons.ramen_dining_rounded, Offset(0.48, 0.01), 24, 0.22),
+    _BgIconData(Icons.bakery_dining_rounded, Offset(0.24, 0.06), 22, 0.20),
+    _BgIconData(Icons.local_bar_rounded, Offset(0.72, 0.07), 22, 0.20),
+    _BgIconData(Icons.storefront_rounded, Offset(0.04, 0.16), 26, 0.22),
+    _BgIconData(Icons.shopping_bag_rounded, Offset(0.90, 0.16), 26, 0.22),
+    _BgIconData(Icons.set_meal_rounded, Offset(0.18, 0.22), 24, 0.20),
+    _BgIconData(Icons.soup_kitchen_rounded, Offset(0.78, 0.22), 24, 0.20),
+    _BgIconData(Icons.receipt_long_rounded, Offset(0.03, 0.34), 24, 0.20),
+    _BgIconData(Icons.icecream_rounded, Offset(0.92, 0.34), 26, 0.20),
+    _BgIconData(Icons.kebab_dining_rounded, Offset(0.12, 0.44), 22, 0.18),
+    _BgIconData(Icons.brunch_dining_rounded, Offset(0.84, 0.44), 24, 0.18),
+    _BgIconData(Icons.coffee_rounded, Offset(0.04, 0.56), 24, 0.18),
+    _BgIconData(Icons.lunch_dining_rounded, Offset(0.90, 0.56), 26, 0.18),
+    _BgIconData(Icons.cake_rounded, Offset(0.14, 0.66), 22, 0.16),
+    _BgIconData(Icons.restaurant_rounded, Offset(0.82, 0.66), 24, 0.16),
+    _BgIconData(Icons.takeout_dining_rounded, Offset(0.05, 0.78), 24, 0.16),
+    _BgIconData(Icons.tapas_rounded, Offset(0.88, 0.78), 24, 0.16),
+    _BgIconData(Icons.flatware_rounded, Offset(0.16, 0.88), 22, 0.15),
+    _BgIconData(Icons.room_service_rounded, Offset(0.80, 0.88), 24, 0.15),
+    _BgIconData(Icons.local_offer_rounded, Offset(0.48, 0.95), 22, 0.15),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final Size size = MediaQuery.of(context).size;
+
+    return AnimatedBuilder(
+      animation: animation,
+      builder: (context, child) {
+        final double animValue = animation.value;
+
+        return Stack(
+          children: _iconItems.asMap().entries.map((entry) {
+            final int index = entry.key;
+            final _BgIconData item = entry.value;
+
+            final double direction = index.isEven ? 1.0 : -1.0;
+            final double floatY =
+                math.sin(animValue * math.pi + index) * 12 * direction;
+            final double floatX =
+                math.cos(animValue * math.pi + index) * 6 * direction;
+            final double rotation = (animValue - 0.5) * 0.25 * direction;
+
+            return Positioned(
+              left: item.relPos.dx * size.width + floatX,
+              top: item.relPos.dy * size.height + floatY,
+              child: Transform.rotate(
+                angle: rotation,
+                child: Icon(
+                  item.icon,
+                  size: item.size,
+                  color: themeColor.withValues(alpha: item.opacity),
+                ),
+              ),
+            );
+          }).toList(),
+        );
+      },
+    );
+  }
+}
+
+class _BgIconData {
+  final IconData icon;
+  final Offset relPos;
+  final double size;
+  final double opacity;
+
+  const _BgIconData(this.icon, this.relPos, this.size, this.opacity);
 }
