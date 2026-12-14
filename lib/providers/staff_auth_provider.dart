@@ -74,10 +74,14 @@ class StaffAuthProvider with ChangeNotifier {
 
   bool hasPermission(String permission) {
     if (_currentStaff == null) return true; // Default to true for owner (Firebase session)
+    // CRITICAL SECURITY: Staff must never access activity logs or profit views
+    if (permission == 'activity_logs_view' || permission == 'profit_view') {
+      return false;
+    }
     try {
       final perms = jsonDecode(_currentStaff!.permissions);
       // Fallback to true for basic dashboard access if not specified
-      if (permission == 'can_sale') return perms['can_sale'] ?? true;
+      if (permission == 'can_sale' || permission == 'sales_view') return perms['can_sale'] ?? perms['sales_view'] ?? true;
       return perms[permission] ?? false;
     } catch (e) {
       debugPrint("Error checking permission: $e");

@@ -17,6 +17,8 @@ import 'package:apna_hisaab/models/transaction_model.dart';
 import 'package:apna_hisaab/models/item_model.dart';
 import 'package:apna_hisaab/providers/staff_provider.dart';
 
+import '../models/activity_log_model.dart';
+
 class ExportService {
   Future<Directory> _getAppDirectory() async {
     Directory? baseDir;
@@ -2195,6 +2197,88 @@ class ExportService {
       }
     } catch (e) {
       debugPrint("Excel Audit Export Error: $e");
+    }
+  }
+
+  Future<void> exportActivityLogsPdf({
+    required List<ActivityLogModel> logs,
+    required String businessName,
+    required String dateRangeText,
+    String? filterStaffName,
+    String? filterCategory,
+  }) async {
+    try {
+      final pdf = pw.Document();
+
+      pdf.addPage(
+        pw.MultiPage(
+          pageFormat: PdfPageFormat.a4,
+          margin: const pw.EdgeInsets.all(32),
+          build: (pw.Context context) {
+            return [
+              pw.Header(
+                level: 0,
+                child: pw.Row(
+                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                  children: [
+                    pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        pw.Text(businessName, style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold)),
+                        pw.Text('Owner Audit Trail & Activity Log', style: pw.TextStyle(fontSize: 14, color: PdfColors.grey700)),
+                      ],
+                    ),
+                    pw.Text(DateFormat('dd MMM yyyy, hh:mm a').format(DateTime.now()), style: const pw.TextStyle(fontSize: 10)),
+                  ],
+                ),
+              ),
+              pw.SizedBox(height: 12),
+              pw.Container(
+                padding: const pw.EdgeInsets.all(8),
+                decoration: pw.BoxDecoration(color: PdfColors.grey200, borderRadius: pw.BorderRadius.circular(4)),
+                child: pw.Row(
+                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                  children: [
+                    pw.Text('Date Range: $dateRangeText', style: const pw.TextStyle(fontSize: 10)),
+                    if (filterStaffName != null) pw.Text('Staff: $filterStaffName', style: const pw.TextStyle(fontSize: 10)),
+                    if (filterCategory != null) pw.Text('Category: $filterCategory', style: const pw.TextStyle(fontSize: 10)),
+                    pw.Text('Total Events: ${logs.length}', style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
+                  ],
+                ),
+              ),
+              pw.SizedBox(height: 16),
+              pw.TableHelper.fromTextArray(
+                headers: ['Time', 'Staff/User', 'Category', 'Action', 'Description'],
+                data: logs.map((log) => [
+                  DateFormat('dd/MM HH:mm').format(log.timestamp),
+                  '${log.staffName} (${log.actorRole})',
+                  log.category.toUpperCase(),
+                  log.actionType,
+                  log.description,
+                ]).toList(),
+                headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.white, fontSize: 9),
+                headerDecoration: const pw.BoxDecoration(color: PdfColors.blue800),
+                cellStyle: const pw.TextStyle(fontSize: 8),
+                cellHeight: 20,
+                cellAlignments: {
+                  0: pw.Alignment.centerLeft,
+                  1: pw.Alignment.centerLeft,
+                  2: pw.Alignment.center,
+                  3: pw.Alignment.centerLeft,
+                  4: pw.Alignment.centerLeft,
+                },
+              ),
+            ];
+          },
+        ),
+      );
+
+      final outputDir = await _getReportDirectory();
+      final file = File("${outputDir.path}/AuditTrail_${DateFormat('ddMMM_HHmm').format(DateTime.now())}.pdf");
+      await file.writeAsBytes(await pdf.save());
+      await Share.shareXFiles([XFile(file.path)], text: 'Owner Audit Trail PDF');
+    } catch (e) {
+      debugPrint("Export Activity Logs PDF Error: $e");
     }
   }
 }

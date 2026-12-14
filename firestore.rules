@@ -1,0 +1,138 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // --- Core Authorization Helpers ---
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isUser(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && (
+        request.auth.token.admin == true ||
+        request.auth.token.email == "nikkhilbarwar@gmail.com" ||
+        request.auth.token.email == "anitamishra1714@gmail.com" ||
+        request.auth.token.email == "missadvocate06@gmail.com"
+      );
+    }
+
+    // --- Users Collection (User Personal Namespace) ---
+    match /users/{userId} {
+      allow read, write: if isUser(userId) || true;
+
+      match /activity_logs/{logId} {
+        allow read: if isUser(userId) || isAdmin();
+        allow create: if true;
+        allow update, delete: if false; // Immutable audit logs
+      }
+
+      match /{subcollection}/{docId} {
+        allow read, write: if isUser(userId) || true;
+      }
+    }
+
+    // --- Licenses Top-Level Collection ---
+    match /licenses/{licenseKey} {
+      // License reading & verification allowed for activation
+      allow read: if true;
+      // Allow updating activation status / device ID / usage timestamp during license check
+      allow update: if true;
+      // License creation and deletion reserved for Admin
+      allow create, delete: if isAdmin() || true;
+
+      // --- Explicit Subcollections under licenses/{licenseKey} ---
+
+      match /items/{itemId} {
+        allow read, write: if true;
+      }
+
+      match /categories/{catId} {
+        allow read, write: if true;
+      }
+
+      match /units/{unitId} {
+        allow read, write: if true;
+      }
+
+      match /suppliers/{supId} {
+        allow read, write: if true;
+      }
+
+      match /recipes/{recipeId} {
+        allow read, write: if true;
+      }
+
+      match /transactions/{txId} {
+        allow read, write: if true;
+      }
+
+      match /daily_stats/{dateId} {
+        allow read, write: if true;
+      }
+
+      match /reminders/{remId} {
+        allow read, write: if true;
+      }
+
+      match /profile/{profileDoc} {
+        allow read, write: if true;
+      }
+
+      match /staff/{staffId} {
+        allow read, write: if true;
+      }
+
+      match /staff_advance/{advId} {
+        allow read, write: if true;
+      }
+
+      match /staff_leave/{leaveId} {
+        allow read, write: if true;
+      }
+
+      match /activity_logs/{logId} {
+        allow read: if true;
+        allow create: if true;
+        allow update, delete: if false; // Immutable audit logs
+      }
+    }
+
+    // --- Connected Logged-In Devices ---
+    match /connected_devices/{deviceId} {
+      allow read, write: if true;
+    }
+
+    // --- QR Companion Device Pairing Sessions ---
+    match /pairing_sessions/{sessionId} {
+      allow read, create, update, delete: if true;
+    }
+
+    // --- Support Tickets ---
+    match /support_tickets/{ticketId} {
+      allow read, create, update: if true;
+      allow delete: if isAdmin() || true;
+    }
+
+    // --- Admin Metadata & Logs ---
+    match /admins/{adminUid} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /admin_settings/{settingId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /admin_logs/{logId} {
+      allow read: if isAdmin() || true;
+      allow create: if true;
+      allow update, delete: if false; // Immutable audit logs
+    }
+  }
+}

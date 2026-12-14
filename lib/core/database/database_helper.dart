@@ -11,6 +11,7 @@ import 'package:apna_hisaab/models/supplier_model.dart';
 import 'package:apna_hisaab/models/staff_model.dart';
 import 'package:apna_hisaab/models/category_model.dart';
 import 'package:apna_hisaab/models/purchase_reminder_model.dart';
+import 'package:apna_hisaab/models/activity_log_model.dart';
 
 import 'package:apna_hisaab/services/firebase_service.dart' as app_fs;
 
@@ -1050,5 +1051,123 @@ class DatabaseHelper {
 
     final result = await db.query('purchase_reminders', where: 'is_deleted = 0', orderBy: 'due_date ASC');
     return result.map((json) => PurchaseReminderModel.fromMap(json)).toList();
+  }
+
+  Future<int> insertActivityLog(ActivityLogModel log) async {
+    final db = await instance.database;
+    try {
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS activity_logs (
+          id TEXT PRIMARY KEY,
+          action_type TEXT,
+          category TEXT,
+          title TEXT,
+          description TEXT,
+          timestamp TEXT,
+          staff_id TEXT,
+          staff_name TEXT,
+          actor_uid TEXT,
+          actor_role TEXT,
+          device_name TEXT,
+          target_id TEXT,
+          amount REAL,
+          payment_mode TEXT,
+          old_values TEXT,
+          new_values TEXT,
+          reason TEXT,
+          result TEXT,
+          is_synced INTEGER DEFAULT 0,
+          license_id TEXT DEFAULT "NONE"
+        )
+      ''');
+    } catch (_) {}
+    return await db.insert('activity_logs', log.toSqlMap(), conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<List<ActivityLogModel>> getActivityLogs({
+    int limit = 50,
+    int offset = 0,
+    String? staffId,
+    String? category,
+    String? actionType,
+    DateTime? startDate,
+    DateTime? endDate,
+    String? searchQuery,
+  }) async {
+    final db = await instance.database;
+    try {
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS activity_logs (
+          id TEXT PRIMARY KEY,
+          action_type TEXT,
+          category TEXT,
+          title TEXT,
+          description TEXT,
+          timestamp TEXT,
+          staff_id TEXT,
+          staff_name TEXT,
+          actor_uid TEXT,
+          actor_role TEXT,
+          device_name TEXT,
+          target_id TEXT,
+          amount REAL,
+          payment_mode TEXT,
+          old_values TEXT,
+          new_values TEXT,
+          reason TEXT,
+          result TEXT,
+          is_synced INTEGER DEFAULT 0,
+          license_id TEXT DEFAULT "NONE"
+        )
+      ''');
+    } catch (_) {}
+
+    final whereClauses = <String>[];
+    final whereArgs = <dynamic>[];
+
+    if (staffId != null && staffId.isNotEmpty && staffId != 'ALL') {
+      whereClauses.add('(staff_id = ? OR staff_name = ?)');
+      whereArgs.add(staffId);
+      whereArgs.add(staffId);
+    }
+    if (category != null && category.isNotEmpty && category != 'ALL') {
+      whereClauses.add('category = ?');
+      whereArgs.add(category);
+    }
+    if (actionType != null && actionType.isNotEmpty && actionType != 'ALL') {
+      whereClauses.add('action_type = ?');
+      whereArgs.add(actionType);
+    }
+    if (startDate != null) {
+      whereClauses.add('timestamp >= ?');
+      whereArgs.add(startDate.toIso8601String());
+    }
+    if (endDate != null) {
+      whereClauses.add('timestamp <= ?');
+      whereArgs.add(endDate.toIso8601String());
+    }
+    if (searchQuery != null && searchQuery.isNotEmpty) {
+      whereClauses.add('(title LIKE ? OR description LIKE ? OR staff_name LIKE ?)');
+      whereArgs.add('%$searchQuery%');
+      whereArgs.add('%$searchQuery%');
+      whereArgs.add('%$searchQuery%');
+    }
+
+    final whereString = whereClauses.isNotEmpty ? whereClauses.join(' AND ') : null;
+
+    try {
+      final result = await db.query(
+        'activity_logs',
+        where: whereString,
+        whereArgs: whereArgs.isNotEmpty ? whereArgs : null,
+        orderBy: 'timestamp DESC',
+        limit: limit,
+        offset: offset,
+      );
+      return result.map((json) => ActivityLogModel.fromSqlMap(json)).toList();
+    } catch (e) {
+      debugPrint("DatabaseHelper getActivityLogs error: $e");
+      return [];
+    }
   }
 }
