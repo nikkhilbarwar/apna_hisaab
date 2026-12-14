@@ -101,43 +101,122 @@ class _StaffScreenState extends State<StaffScreen> {
     return 'ST';
   }
 
-  // Dynamic Bell Notification Sheet (Real-Time Events Only)
+  // Dynamic Bell Notification Sheet (Real-Time Events & Future Leave Alerts)
   void _showStaffNotificationsSheet(
     BuildContext context,
     List<StaffModel> staffList,
     ProfileProvider profile,
-  ) {
-    final onLeaveStaff = staffList.where((s) => (_todayLeavesMap[s.id] ?? 0.0) == 1.0).toList();
-    final halfDayStaff = staffList.where((s) => (_todayLeavesMap[s.id] ?? 0.0) == 0.5).toList();
-    final hasAlerts = onLeaveStaff.isNotEmpty || halfDayStaff.isNotEmpty;
+  ) async {
+    final staffProvider = Provider.of<StaffProvider>(context, listen: false);
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+
+    final List<Map<String, dynamic>> upcomingLeaves = [];
+    final onLeaveStaffToday = staffList.where((s) => (_todayLeavesMap[s.id] ?? 0.0) == 1.0).toList();
+    final halfDayStaffToday = staffList.where((s) => (_todayLeavesMap[s.id] ?? 0.0) == 0.5).toList();
+
+    // Query future leaves for all staff
+    for (var s in staffList) {
+      if (s.id != null) {
+        final leaves = await staffProvider.getStaffLeaves(s.id!);
+        for (var l in leaves) {
+          final lDate = DateTime(l.date.year, l.date.month, l.date.day);
+          if (lDate.isAfter(today)) {
+            upcomingLeaves.add({
+              'staffName': s.name,
+              'role': s.role,
+              'date': l.date,
+              'type': l.type,
+            });
+          }
+        }
+      }
+    }
+
+    // Sort upcoming leaves by date (earliest first)
+    upcomingLeaves.sort((a, b) => (a['date'] as DateTime).compareTo(b['date'] as DateTime));
+
+    if (!context.mounted) return;
 
     AppBottomSheet.show(
       context: context,
       profile: profile,
-      title: "Real-Time Staff Alerts",
+      title: "Real-Time Staff Alerts & Future Leaves",
       child: Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (hasAlerts) ...[
-            if (onLeaveStaff.isNotEmpty)
-              ...onLeaveStaff.map((s) => ListTile(
-                    leading: CircleAvatar(
-                        backgroundColor: Colors.red.withValues(alpha: 0.1),
-                        child: const Icon(Icons.event_busy_rounded, color: Colors.red)),
-                    title: Text("${s.name} is On Leave Today", style: TextStyle(fontWeight: FontWeight.bold, color: profile.textColor)),
-                    subtitle: Text("Full Day Leave • ${s.role}", style: TextStyle(color: profile.secondaryTextColor)),
-                    trailing: const Text("Today", style: TextStyle(fontSize: 11, color: Colors.grey)),
-                  )),
-            if (halfDayStaff.isNotEmpty)
-              ...halfDayStaff.map((s) => ListTile(
-                    leading: CircleAvatar(
-                        backgroundColor: Colors.orange.withValues(alpha: 0.1),
-                        child: const Icon(Icons.event_available_rounded, color: Colors.orange)),
-                    title: Text("${s.name} is on Half Day Today", style: TextStyle(fontWeight: FontWeight.bold, color: profile.textColor)),
-                    subtitle: Text("Half Day Leave • ${s.role}", style: TextStyle(color: profile.secondaryTextColor)),
-                    trailing: const Text("Today", style: TextStyle(fontSize: 11, color: Colors.grey)),
-                  )),
-          ] else ...[
+          // TODAY'S LEAVES ALERTS
+          if (onLeaveStaffToday.isNotEmpty || halfDayStaffToday.isNotEmpty) ...[
+            Text("TODAY'S ATTENDANCE ALERTS",
+                style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: profile.secondaryTextColor, letterSpacing: 1)),
+            const SizedBox(height: 6),
+            ...onLeaveStaffToday.map((s) => ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: CircleAvatar(
+                      radius: 16,
+                      backgroundColor: Colors.red.withValues(alpha: 0.1),
+                      child: const Icon(Icons.event_busy_rounded, color: Colors.red, size: 18)),
+                  title: Text("${s.name} is On Leave Today", style: TextStyle(fontWeight: FontWeight.bold, color: profile.textColor)),
+                  subtitle: Text("Full Day Leave • ${s.role}", style: TextStyle(color: profile.secondaryTextColor, fontSize: 11)),
+                  trailing: const Text("Today", style: TextStyle(fontSize: 11, color: Colors.red, fontWeight: FontWeight.bold)),
+                )),
+            ...halfDayStaffToday.map((s) => ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: CircleAvatar(
+                      radius: 16,
+                      backgroundColor: Colors.orange.withValues(alpha: 0.1),
+                      child: const Icon(Icons.event_available_rounded, color: Colors.orange, size: 18)),
+                  title: Text("${s.name} is on Half Day Today", style: TextStyle(fontWeight: FontWeight.bold, color: profile.textColor)),
+                  subtitle: Text("Half Day Leave • ${s.role}", style: TextStyle(color: profile.secondaryTextColor, fontSize: 11)),
+                  trailing: const Text("Today", style: TextStyle(fontSize: 11, color: Colors.orange, fontWeight: FontWeight.bold)),
+                )),
+            const SizedBox(height: 16),
+          ],
+
+          // UPCOMING FUTURE LEAVES ALERTS
+          if (upcomingLeaves.isNotEmpty) ...[
+            Text("UPCOMING SCHEDULED LEAVES",
+                style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: profile.secondaryTextColor, letterSpacing: 1)),
+            const SizedBox(height: 6),
+            ...upcomingLeaves.map((l) {
+              final String typeStr = l['type'] == 1.0 ? "Full Day Leave" : "Half Day Leave";
+              final Color badgeColor = l['type'] == 1.0 ? Colors.red : Colors.orange;
+              final String formattedDate = DateFormat('EEE, MMM dd, yyyy').format(l['date'] as DateTime);
+
+              return ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: CircleAvatar(
+                  radius: 16,
+                  backgroundColor: badgeColor.withValues(alpha: 0.1),
+                  child: Icon(Icons.event_note_rounded, color: badgeColor, size: 18),
+                ),
+                title: Text(
+                  "${l['staffName']} scheduled $typeStr",
+                  style: TextStyle(fontWeight: FontWeight.bold, color: profile.textColor, fontSize: 13),
+                ),
+                subtitle: Text(
+                  "Scheduled for $formattedDate • ${l['role']}",
+                  style: TextStyle(color: profile.secondaryTextColor, fontSize: 11),
+                ),
+                trailing: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(color: badgeColor.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(10)),
+                  child: Text(
+                    DateFormat('MMM dd').format(l['date'] as DateTime),
+                    style: TextStyle(color: badgeColor, fontSize: 10, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              );
+            }),
+            const SizedBox(height: 12),
+          ],
+
+          // EMPTY STATE
+          if (onLeaveStaffToday.isEmpty && halfDayStaffToday.isEmpty && upcomingLeaves.isEmpty) ...[
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 24.0),
               child: Column(
@@ -145,7 +224,7 @@ class _StaffScreenState extends State<StaffScreen> {
                   Icon(Icons.notifications_none_rounded, size: 48, color: profile.secondaryTextColor.withValues(alpha: 0.4)),
                   const SizedBox(height: 12),
                   Text(
-                    "No active staff alerts for today",
+                    "No active or upcoming staff leave alerts",
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.bold,
@@ -154,7 +233,7 @@ class _StaffScreenState extends State<StaffScreen> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    "Staff leaves, shift changes, and clock-ins will appear here in real-time.",
+                    "When staff members schedule future leaves on the calendar, real-time alerts will appear here.",
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 12,
@@ -165,6 +244,7 @@ class _StaffScreenState extends State<StaffScreen> {
               ),
             ),
           ],
+
           const SizedBox(height: 16),
           ElevatedButton(
             onPressed: () => Navigator.pop(context),
