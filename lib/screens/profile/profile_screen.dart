@@ -32,7 +32,6 @@ import 'package:apna_hisaab/screens/profile/printer_settings_screen.dart';
 import 'package:apna_hisaab/screens/profile/widgets/business_card.dart';
 import 'package:apna_hisaab/screens/profile/widgets/profile_action_card.dart';
 
-import '../splash_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});

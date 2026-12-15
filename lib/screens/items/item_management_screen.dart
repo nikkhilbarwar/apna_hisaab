@@ -12,7 +12,6 @@ import 'package:apna_hisaab/providers/profile_provider.dart';
 import 'package:apna_hisaab/providers/category_provider.dart';
 import 'package:apna_hisaab/providers/unit_provider.dart';
 import 'package:apna_hisaab/utils/app_formatter.dart';
-import 'package:apna_hisaab/services/gemini_service.dart';
 
 class ItemManagementScreen extends StatefulWidget {
   final String category;

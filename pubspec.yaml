@@ -1,7 +1,7 @@
 name: apna_hisaab
 description: "Professional Cart Sale Management App"
 publish_to: 'none'
-version: 1.0.2+34
+version: 1.0.3
 
 environment:
   sdk: ^3.11.1
@@ -51,7 +51,6 @@ dependencies:
   google_generative_ai: ^0.4.5
   speech_to_text: ^7.0.0
   google_sign_in_all_platforms: ^1.2.1
-  google_sign_in_all_platforms_desktop: ^1.2.1
   mobile_scanner: ^7.5.0
   google_sign_in_web: ^0.12.4+4
 

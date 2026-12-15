@@ -4,7 +4,6 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'dart:io';
 import 'package:apna_hisaab/core/app_root.dart';
 import 'package:apna_hisaab/core/widgets/app_bottom_sheet.dart';
 import 'package:apna_hisaab/providers/profile_provider.dart';
@@ -17,7 +16,6 @@ import 'package:apna_hisaab/screens/dashboard/dashboard_screen.dart';
 import 'package:apna_hisaab/screens/stock/stock_screen.dart';
 import 'package:apna_hisaab/screens/reports/reports_screen.dart';
 import 'package:apna_hisaab/screens/staff/staff_screen.dart';
-import 'package:apna_hisaab/screens/profile/profile_screen.dart';
 import 'package:apna_hisaab/screens/admin/admin_panel_screen.dart';
 import 'package:apna_hisaab/screens/auth/login_screen.dart';
 
@@ -710,134 +708,6 @@ class _MainNavigationState extends State<MainNavigation>
       },
       child: Scaffold(
         backgroundColor: profile.scaffoldColor,
-        appBar: AppBar(
-          toolbarHeight: 45,
-          elevation: 0,
-          backgroundColor: themeColor,
-          centerTitle: true,
-          leadingWidth: 80,
-          leading: Padding(
-            padding: const EdgeInsets.only(left: 12.0),
-            child: Center(
-              child: GestureDetector(
-                onTap: () {
-                  profile
-                      .markSupportAsRead(); // Mark as read when entering profile
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const ProfileScreen(),
-                    ),
-                  );
-                },
-                child: Badge(
-                  isLabelVisible: profile.hasUnreadSupportReply,
-                  backgroundColor: Colors.red,
-                  smallSize: 12,
-                  child: Container(
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: appBarContentColor.withValues(alpha: 0.2),
-                        width: 1.5,
-                      ),
-                      color: Colors.black.withValues(alpha: 0.1),
-                    ),
-                    padding: const EdgeInsets.all(2),
-                    child: CircleAvatar(
-                      radius: 20,
-                      backgroundColor: Colors.transparent,
-                      backgroundImage:
-                          profile.logoPath.isNotEmpty &&
-                              File(profile.logoPath).existsSync()
-                          ? FileImage(File(profile.logoPath))
-                          : (user?.photoURL != null
-                                ? NetworkImage(user!.photoURL!) as ImageProvider
-                                : null),
-                      child:
-                          (profile.logoPath.isEmpty ||
-                                  !File(profile.logoPath).existsSync()) &&
-                              user?.photoURL == null
-                          ? Icon(
-                              Icons.person,
-                              color: appBarContentColor,
-                              size: 24,
-                            )
-                          : null,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          title: Text(
-            profile.displayBusinessName.toUpperCase(),
-            textAlign: TextAlign.center,
-            maxLines: 2,
-            style: TextStyle(
-              fontSize: profile.displayBusinessName.length > 20 ? 13 : 16,
-              fontWeight: FontWeight.w900,
-              letterSpacing: 1,
-              color: appBarContentColor,
-              height: 1.1,
-            ),
-          ),
-          actions: appBarActions,
-          bottom: isTablet
-              ? null
-              : PreferredSize(
-                  preferredSize: const Size.fromHeight(65),
-                  child: Column(
-                    children: [
-                      Container(
-                        height: 1,
-                        width: double.infinity,
-                        color: appBarContentColor.withValues(alpha: 0.1),
-                      ),
-                      Container(
-                        height: 55,
-                        color: themeColor,
-                        child: TabBar(
-                          controller: _tabController,
-                          indicatorColor: appBarContentColor,
-                          indicatorWeight: 4,
-                          labelColor: appBarContentColor,
-                          unselectedLabelColor: appBarContentColor.withValues(
-                            alpha: 0.6,
-                          ),
-                          labelStyle: const TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 11,
-                          ),
-                          tabs: const [
-                            Tab(
-                              text: 'HOME',
-                              icon: Icon(Icons.dashboard_rounded, size: 20),
-                            ),
-                            Tab(
-                              text: 'STOCK',
-                              icon: Icon(Icons.inventory_2_rounded, size: 20),
-                            ),
-                            Tab(
-                              text: 'REPORTS',
-                              icon: Icon(Icons.analytics_rounded, size: 20),
-                            ),
-                            Tab(
-                              text: 'STAFF',
-                              icon: Icon(Icons.people_alt_rounded, size: 20),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Container(
-                        height: 1,
-                        width: double.infinity,
-                        color: appBarContentColor.withValues(alpha: 0.1),
-                      ),
-                    ],
-                  ),
-                ),
-        ),
         body: isTablet
             ? Row(
                 children: [
@@ -848,34 +718,133 @@ class _MainNavigationState extends State<MainNavigation>
                     labelType: NavigationRailLabelType.all,
                     backgroundColor: profile.cardColor,
                     selectedIconTheme: IconThemeData(color: themeColor),
-                    destinations: const [
+                    destinations: [
                       NavigationRailDestination(
-                        icon: Icon(Icons.dashboard_outlined),
-                        selectedIcon: Icon(Icons.dashboard_rounded),
-                        label: Text('Home'),
+                        icon: const Icon(Icons.dashboard_outlined),
+                        selectedIcon: const Icon(Icons.dashboard_rounded),
+                        label: const Text('Dashboard'),
                       ),
                       NavigationRailDestination(
-                        icon: Icon(Icons.inventory_2_outlined),
-                        selectedIcon: Icon(Icons.inventory_2_rounded),
-                        label: Text('Stock'),
+                        icon: const Icon(Icons.inventory_2_outlined),
+                        selectedIcon: const Icon(Icons.inventory_2_rounded),
+                        label: const Text('Stock'),
                       ),
                       NavigationRailDestination(
-                        icon: Icon(Icons.analytics_outlined),
-                        selectedIcon: Icon(Icons.analytics_rounded),
-                        label: Text('Reports'),
+                        icon: const Icon(Icons.analytics_outlined),
+                        selectedIcon: const Icon(Icons.analytics_rounded),
+                        label: const Text('Reports'),
                       ),
                       NavigationRailDestination(
-                        icon: Icon(Icons.people_alt_outlined),
-                        selectedIcon: Icon(Icons.people_alt_rounded),
-                        label: Text('Staff'),
+                        icon: const Icon(Icons.people_outline),
+                        selectedIcon: const Icon(Icons.people_rounded),
+                        label: const Text('Staff'),
                       ),
                     ],
                   ),
-                  const VerticalDivider(thickness: 1, width: 1),
                   Expanded(child: body),
                 ],
               )
             : body,
+        bottomNavigationBar: isTablet
+            ? null
+            : Container(
+                decoration: BoxDecoration(
+                  color: profile.cardColor,
+                  borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.06),
+                      blurRadius: 16,
+                      offset: const Offset(0, -4),
+                    ),
+                  ],
+                ),
+                child: SafeArea(
+                  top: false,
+                  child: Container(
+                    height: 62,
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: TabBar(
+                      controller: _tabController,
+                      indicatorColor: Colors.transparent,
+                      dividerColor: Colors.transparent,
+                      labelColor: themeColor,
+                      unselectedLabelColor: profile.secondaryTextColor,
+                      labelPadding: EdgeInsets.zero,
+                      tabs: [
+                        _buildBottomTab(
+                          icon: Icons.home_outlined,
+                          selectedIcon: Icons.home_rounded,
+                          label: "Dashboard",
+                          isSelected: _tabController.index == 0,
+                          themeColor: themeColor,
+                        ),
+                        _buildBottomTab(
+                          icon: Icons.inventory_2_outlined,
+                          selectedIcon: Icons.inventory_2_rounded,
+                          label: "Stock",
+                          isSelected: _tabController.index == 1,
+                          themeColor: themeColor,
+                        ),
+                        _buildBottomTab(
+                          icon: Icons.bar_chart_rounded,
+                          selectedIcon: Icons.analytics_rounded,
+                          label: "Reports",
+                          isSelected: _tabController.index == 2,
+                          themeColor: themeColor,
+                        ),
+                        _buildBottomTab(
+                          icon: Icons.people_outline_rounded,
+                          selectedIcon: Icons.people_rounded,
+                          label: "Staff",
+                          isSelected: _tabController.index == 3,
+                          themeColor: themeColor,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+      ),
+    );
+  }
+
+  Widget _buildBottomTab({
+    required IconData icon,
+    required IconData selectedIcon,
+    required String label,
+    required bool isSelected,
+    required Color themeColor,
+  }) {
+    return Tab(
+      height: 52,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(
+            isSelected ? selectedIcon : icon,
+            size: 20,
+          ),
+          const SizedBox(height: 2),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 10,
+              fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+            ),
+          ),
+          if (isSelected) ...[
+            const SizedBox(height: 2),
+            Container(
+              width: 4,
+              height: 4,
+              decoration: BoxDecoration(
+                color: themeColor,
+                shape: BoxShape.circle,
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

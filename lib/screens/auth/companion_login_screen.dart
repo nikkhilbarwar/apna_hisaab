@@ -11,39 +11,8 @@ import 'package:apna_hisaab/services/firebase_service.dart';
 import 'package:apna_hisaab/screens/auth/auth_wrapper.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
-// Fallback stub for MobileScanner when package is not in pubspec
-class MobileScannerController {
-  void dispose() {}
-}
-class Barcode {
-  final String? rawValue;
-  Barcode({this.rawValue});
-}
-class BarcodeCapture {
-  final List<Barcode> barcodes;
-  BarcodeCapture({this.barcodes = const []});
-}
-class MobileScanner extends StatelessWidget {
-  final MobileScannerController? controller;
-  final void Function(BarcodeCapture)? onDetect;
-  const MobileScanner({super.key, this.controller, this.onDetect});
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      color: Colors.black,
-      child: const Center(
-        child: Padding(
-          padding: EdgeInsets.all(16.0),
-          child: Text(
-            "Enter 6-digit pairing code manually below",
-            style: TextStyle(color: Colors.white70, fontSize: 13),
-            textAlign: TextAlign.center,
-          ),
-        ),
-      ),
-    );
-  }
-}
+import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 class CompanionLoginScreen extends StatefulWidget {
   const CompanionLoginScreen({super.key});
@@ -57,14 +26,29 @@ class _CompanionLoginScreenState extends State<CompanionLoginScreen> {
   final TextEditingController _codeController = TextEditingController();
 
   bool _isProcessing = false;
+  bool _hasCameraPermission = false;
   String? _statusText;
 
   @override
   void initState() {
     super.initState();
+    _requestCameraPermission();
     _codeController.addListener(() {
       if (mounted) setState(() {});
     });
+  }
+
+  Future<void> _requestCameraPermission() async {
+    try {
+      final status = await Permission.camera.request();
+      if (status.isGranted && mounted) {
+        setState(() {
+          _hasCameraPermission = true;
+        });
+      }
+    } catch (e) {
+      debugPrint("Camera permission error: $e");
+    }
   }
 
   @override
@@ -479,10 +463,37 @@ class _CompanionLoginScreenState extends State<CompanionLoginScreen> {
                           clipBehavior: Clip.antiAlias,
                           child: Stack(
                             children: [
-                              MobileScanner(
-                                controller: _scannerController,
-                                onDetect: _onDetect,
-                              ),
+                              _hasCameraPermission
+                                  ? MobileScanner(
+                                      controller: _scannerController,
+                                      onDetect: _onDetect,
+                                    )
+                                  : Container(
+                                      color: Colors.black,
+                                      child: Center(
+                                        child: Column(
+                                          mainAxisAlignment: MainAxisAlignment.center,
+                                          children: [
+                                            const Icon(Icons.camera_alt_outlined, color: Colors.white54, size: 36),
+                                            const SizedBox(height: 8),
+                                            const Text(
+                                              "Camera Access Needed",
+                                              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                                            ),
+                                            const SizedBox(height: 12),
+                                            ElevatedButton(
+                                              onPressed: _requestCameraPermission,
+                                              style: ElevatedButton.styleFrom(
+                                                backgroundColor: profile.themeColor,
+                                                foregroundColor: Colors.white,
+                                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                                              ),
+                                              child: const Text("ALLOW CAMERA", style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
                               // 1:1 Target Frame Overlay
                               Container(
                                 decoration: BoxDecoration(

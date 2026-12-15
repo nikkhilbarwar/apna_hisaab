@@ -1,23 +1,26 @@
+import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
 import 'package:apna_hisaab/core/widgets/app_bottom_sheet.dart';
 import 'package:apna_hisaab/models/category_model.dart';
 import 'package:apna_hisaab/providers/staff_auth_provider.dart';
+import 'package:apna_hisaab/providers/staff_provider.dart';
 import 'package:apna_hisaab/providers/transaction_provider.dart';
 import 'package:apna_hisaab/providers/profile_provider.dart';
 import 'package:apna_hisaab/models/transaction_model.dart';
 import 'package:apna_hisaab/models/item_model.dart';
+import 'package:apna_hisaab/models/cart_item.dart';
 import 'package:apna_hisaab/providers/item_provider.dart';
 import 'package:apna_hisaab/providers/purchase_reminder_provider.dart';
 import 'package:apna_hisaab/providers/sync_provider.dart';
-import 'package:apna_hisaab/core/widgets/app_empty_state.dart';
-import 'package:apna_hisaab/utils/app_strings.dart';
-import 'package:apna_hisaab/utils/report_helper.dart';
 import 'package:apna_hisaab/screens/daily_entry/entry_screen.dart';
+import 'package:apna_hisaab/screens/daily_entry/cart_details_screen.dart';
 import 'package:apna_hisaab/screens/purchase_reminders/purchase_reminder_screen.dart';
-import 'package:apna_hisaab/screens/stock/stock_screen.dart';
-import 'package:apna_hisaab/screens/dashboard/widgets/stat_card.dart';
+import 'package:apna_hisaab/screens/staff/staff_screen.dart';
+import 'package:apna_hisaab/screens/profile/profile_screen.dart';
+import 'package:apna_hisaab/screens/admin/admin_panel_screen.dart';
 import 'package:apna_hisaab/screens/dashboard/widgets/transaction_detail_sheet.dart';
 
 class DashboardScreen extends StatefulWidget {
@@ -31,10 +34,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String _activeFilter = 'Completed';
   final Set<int> _selectedIds = {};
   final Map<int, GlobalKey> _itemKeys = {};
-  DateTimeRange? _selectedDateRange;
 
   bool _isDialogShowing = false;
-  
+  int? _expandedOrderId;
+  String _pendingSearchQuery = "";
+
   @override
   void initState() {
     super.initState();
@@ -43,10 +47,48 @@ class _DashboardScreenState extends State<DashboardScreen> {
     });
   }
 
+  /// Dynamic Shift Name based on current hour
+  String _getDynamicShiftName() {
+    final hour = DateTime.now().hour;
+    if (hour >= 6 && hour < 12) {
+      return "Morning Shift";
+    } else if (hour >= 12 && hour < 16) {
+      return "Lunch Shift";
+    } else if (hour >= 16 && hour < 21) {
+      return "Evening Shift";
+    } else {
+      return "Night Shift";
+    }
+  }
+
+  /// Dynamic Daily Bill Numbering: e.g. Day 15, 1st order -> #1501, 23rd order -> #1523
+  String getFormattedBillNumber(TransactionModel tx, List<TransactionModel> allTxs) {
+    if (tx.id == null) return "${tx.date.day}01";
+
+    final sameDayTxs = allTxs.where((t) {
+      return t.date.year == tx.date.year &&
+          t.date.month == tx.date.month &&
+          t.date.day == tx.date.day;
+    }).toList();
+
+    sameDayTxs.sort((a, b) {
+      final dateComp = a.date.compareTo(b.date);
+      if (dateComp != 0) return dateComp;
+      return (a.id ?? 0).compareTo(b.id ?? 0);
+    });
+
+    int index = sameDayTxs.indexWhere((t) => t.id == tx.id);
+    int sequence = index != -1 ? (index + 1) : 1;
+
+    final String dayStr = tx.date.day.toString();
+    final String seqStr = sequence < 10 ? '0$sequence' : '$sequence';
+
+    return '$dayStr$seqStr';
+  }
+
   void _checkLowStock() {
     if (!mounted || _isDialogShowing) return;
 
-    // Only show if this screen's route is the top-most route to avoid overlapping or accidental pops
     final route = ModalRoute.of(context);
     if (route != null && !route.isCurrent) return;
 
@@ -54,7 +96,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final itemsToAlert = itemProvider.pendingAlertItems;
 
     if (itemsToAlert.isNotEmpty) {
-      _showLowStockPopup(itemsToAlert);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_isDialogShowing) {
+          _showLowStockPopup(itemsToAlert);
+        }
+      });
     }
   }
 
@@ -68,13 +114,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
     AppBottomSheet.show(
       context: context,
       profile: profile,
-      title: 'Low Stock Alert',
+      title: 'Low Stock Warning',
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Stocks reaching critical levels:',
+            'The following inventory items have reached critical levels:',
             style: TextStyle(
               color: profile.secondaryTextColor,
               fontSize: 13,
@@ -96,7 +142,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
             double limit = isCat ? cat.lowStockLimit : item.minStock;
 
             final bool isReadymade = item.itemType == 'readymade';
-            final Color alertColor = isReadymade ? Colors.blue : Colors.orange.shade800;
+            final Color alertColor =
+                isReadymade ? Colors.blue : Colors.orange.shade800;
 
             return Padding(
               padding: const EdgeInsets.only(bottom: 12),
@@ -123,45 +170,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            Text(
-                              title,
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                color: profile.textColor,
-                                fontSize: 14,
-                              ),
-                            ),
-                            if (isReadymade) ...[
-                              const SizedBox(width: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.blue.withValues(alpha: 0.1),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: const Text(
-                                  'R',
-                                  style: TextStyle(
-                                    color: Colors.blue,
-                                    fontSize: 8,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
+                        Text(
+                          title,
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: profile.textColor,
+                            fontSize: 14,
+                          ),
                         ),
                         Text(
-                          'Stock: ${currentVal.toStringAsFixed(1)} / Min: ${limit.toInt()}${isCat ? ' (Shared)' : ''}',
-                          style: TextStyle(
-                            color: profile.secondaryTextColor,
-                            fontSize: 11,
-                          ),
+                          'Available: ${currentVal.toStringAsFixed(0)} (Min: ${limit.toStringAsFixed(0)})',
+                          style: const TextStyle(
+                              color: Colors.grey, fontSize: 11),
                         ),
                       ],
                     ),
@@ -170,147 +190,49 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
             );
           }),
-        ],
-      ),
-      footer: Row(
-        children: [
-          Expanded(
-            child: TextButton(
-              onPressed: () {
-                for (var item in items) {
-                  itemProvider.snoozeAlert(item);
-                }
-                Navigator.pop(context);
-              },
-              child: Text(
-                'REMIND LATER',
+          const SizedBox(height: 20),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.pop(context);
+              _isDialogShowing = false;
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: profile.themeColor,
+              minimumSize: const Size(double.infinity, 48),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+            child: const Text('UNDERSTOOD',
                 style: TextStyle(
-                  color: profile.secondaryTextColor,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 11,
-                ),
-              ),
-            ),
-          ),
-          Expanded(
-            child: TextButton(
-              onPressed: () {
-                for (var item in items) {
-                  itemProvider.dismissAlertForToday(item);
-                }
-                Navigator.pop(context);
-              },
-              child: Text(
-                'OK',
-                style: TextStyle(
-                  color: profile.themeColor,
-                  fontWeight: FontWeight.w900,
-                  fontSize: 12,
-                ),
-              ),
-            ),
-          ),
-          Expanded(
-            child: ElevatedButton(
-              onPressed: () {
-                Navigator.pop(context);
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (c) => const StockScreen(filterLowStock: true),
-                  ),
-                );
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: profile.themeColor,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                elevation: 0,
-              ),
-              child: const Text(
-                'UPDATE',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11),
-              ),
-            ),
+                    fontWeight: FontWeight.bold, color: Colors.white)),
           ),
         ],
       ),
-    ).then((_) {
-      _isDialogShowing = false;
-    });
+    );
   }
 
-  String _getSmartItemTitle(TransactionModel tx) {
-    if (tx.category == 'Salary') {
-      String name = tx.description;
-      if (name.contains('Salary paid to ')) {
-        name = name.replaceAll('Salary paid to ', '');
-      }
-      if (name.contains('[')) {
-        name = name.split('[').first.trim();
-      }
-      return "Salary: $name";
-    }
-    final items = tx.parsedItems;
-    if (items.isEmpty) return tx.category;
-    if (items.length == 1) {
-      return items.first['name'] ?? tx.category;
-    } else {
-      String names = items.take(2).map((e) => e['name']).join(', ');
-      if (items.length > 2) names += '...';
-      return '${items.length} Items: $names';
-    }
-  }
-
-  void _toggleSelection(int id) {
-    setState(() {
-      if (_selectedIds.contains(id)) {
-        _selectedIds.remove(id);
-      } else {
-        _selectedIds.add(id);
-      }
-    });
-  }
-
-  void _bulkDelete() {
-    if (_selectedIds.isEmpty) return;
-    final txProvider = Provider.of<TransactionProvider>(context, listen: false);
-    final itemProvider = Provider.of<ItemProvider>(context, listen: false);
+  void _bulkDelete() async {
     final profile = Provider.of<ProfileProvider>(context, listen: false);
-
-    AppBottomSheet.showAction(
+    final confirmed = await AppBottomSheet.showAction(
       context: context,
       profile: profile,
-      title: 'Delete ${_selectedIds.length} Records?',
-      message: 'Move selected items to Trash? Stock will be restored for Sales/Purchases.',
-      confirmLabel: 'DELETE',
+      title: 'Bulk Delete Transactions',
+      message:
+          'Are you sure you want to delete ${_selectedIds.length} selected items?',
+      confirmLabel: 'DELETE ALL',
       isDestructive: true,
-      icon: Icons.delete_sweep_rounded,
-    ).then((confirmed) async {
-      if (confirmed == true) {
-        for (int id in _selectedIds) {
-          await txProvider.softDeleteTransaction(id, itemProvider);
-        }
-        setState(() => _selectedIds.clear());
-        _checkLowStock();
-      }
-    });
-  }
-
-  Future<void> _selectDateRange(BuildContext context) async {
-    final profile = Provider.of<ProfileProvider>(context, listen: false);
-    final DateTimeRange? picked = await ReportHelper.showAppDateRangePicker(
-      context,
-      _selectedDateRange,
-      profile.themeColor,
-      lastDate: DateTime.now(),
     );
 
-    if (picked != null) {
+    if (confirmed == true && mounted) {
+      final txProvider =
+          Provider.of<TransactionProvider>(context, listen: false);
+      final itemProvider = Provider.of<ItemProvider>(context, listen: false);
+
+      for (int id in _selectedIds) {
+        await txProvider.softDeleteTransaction(id, itemProvider);
+      }
       setState(() {
-        _selectedDateRange = picked;
+        _selectedIds.clear();
       });
     }
   }
@@ -319,1359 +241,1660 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Widget build(BuildContext context) {
     final txProvider = Provider.of<TransactionProvider>(context);
     final profileProvider = Provider.of<ProfileProvider>(context);
+    final itemProvider = Provider.of<ItemProvider>(context);
+    final staffProvider = Provider.of<StaffProvider>(context);
     final reminderProvider = Provider.of<PurchaseReminderProvider>(context);
-
     final syncProvider = Provider.of<SyncProvider>(context);
 
-    // Watch ItemProvider for real-time stock alerts
-    Provider.of<ItemProvider>(context);
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _checkLowStock();
-    });
-
     final isSelectionMode = _selectedIds.isNotEmpty;
+    final themeColor = profileProvider.themeColor;
+    final bool showAmount = profileProvider.showAmount;
 
-    final todayCompletedCount = txProvider.transactions
-        .where(
-          (tx) =>
-              (tx.type == 'sale' || tx.type == 'income') && _isToday(tx.date),
-        )
-        .length;
+    // Combine all master transactions for global bill numbering
+    final allMasterTxs = [...txProvider.transactions, ...txProvider.pendingTransactions];
+
+    // Financial & Stats Calculations
+    final double todaySales = txProvider.todaySales;
+    final double todayCash = txProvider.getCashSalesForRange(null);
+    final double todayUpi = txProvider.getUpiSalesForRange(null);
+    final double todayCredit = txProvider.getCreditSalesForRange(null);
+    final double salesGrowth = txProvider.salesGrowth;
+
+    final todayCompletedTransactions = txProvider.transactions
+        .where((tx) => (tx.type == 'sale' || tx.type == 'income') && _isToday(tx.date))
+        .toList();
+    final todayCompletedCount = todayCompletedTransactions.length;
+
     final todayPurchaseCount = txProvider.transactions
-        .where(
-          (tx) =>
-              (tx.type == 'purchase' || tx.type == 'expense') &&
-              tx.category != 'Salary' &&
-              _isToday(tx.date),
-        )
+        .where((tx) => (tx.type == 'purchase' || tx.type == 'expense') && tx.category != 'Salary' && _isToday(tx.date))
         .length;
     final todaySalaryCount = txProvider.transactions
         .where((tx) => tx.category == 'Salary' && _isToday(tx.date))
         .length;
 
+    final double avgBill = todayCompletedCount > 0 ? (todaySales / todayCompletedCount) : 0;
+    final double estProfit = txProvider.profitToday;
+
+    final lowStockItemsCount = itemProvider.pendingAlertItems.length;
+    final pendingRemindersCount = reminderProvider.reminders.where((r) => r.status == 'pending').length;
+    final totalStaffCount = staffProvider.staffList.length;
+
+    // DYNAMIC SALES TREND BUCKETS (Lunch | Afternoon | Evening | Night)
+    double lunchSales = 0.0;
+    double afternoonSales = 0.0;
+    double eveningSales = 0.0;
+    double nightSales = 0.0;
+
+    for (var tx in todayCompletedTransactions) {
+      final hour = tx.date.hour;
+      if (hour >= 11 && hour < 15) {
+        lunchSales += tx.amount;
+      } else if (hour >= 15 && hour < 18) {
+        afternoonSales += tx.amount;
+      } else if (hour >= 18 && hour < 21) {
+        eveningSales += tx.amount;
+      } else {
+        nightSales += tx.amount;
+      }
+    }
+
+    // Dynamic Peak Hour Detection with Day / Night shift label
+    String peakHourText = "Night Peak: 6 PM - 9 PM";
+    double maxBucketSales = math.max(lunchSales, math.max(afternoonSales, math.max(eveningSales, nightSales)));
+    if (maxBucketSales > 0) {
+      if (maxBucketSales == eveningSales) {
+        peakHourText = "Night Peak: 6 PM - 9 PM";
+      } else if (maxBucketSales == lunchSales) {
+        peakHourText = "Day Peak: 12 PM - 2 PM";
+      } else if (maxBucketSales == afternoonSales) {
+        peakHourText = "Day Peak: 3 PM - 5 PM";
+      } else if (maxBucketSales == nightSales) {
+        peakHourText = "Night Peak: 9 PM - 11 PM";
+      }
+    }
+
+    // Filter Transactions for Recent Activity List
     List<TransactionModel> filteredTransactions;
     if (_activeFilter == 'Pending') {
-      filteredTransactions = txProvider.pendingTransactions.take(50).toList();
+      filteredTransactions = txProvider.pendingTransactions;
     } else {
       filteredTransactions = txProvider.transactions.where((tx) {
         bool matchType = false;
         if (_activeFilter == 'Completed') {
           matchType = (tx.type == 'sale' || tx.type == 'income');
         } else if (_activeFilter == 'Purchase') {
-          matchType =
-              (tx.type == 'purchase' || tx.type == 'expense') &&
-              tx.category != 'Salary';
+          matchType = (tx.type == 'purchase' || tx.type == 'expense') && tx.category != 'Salary';
         } else if (_activeFilter == 'Salary') {
           matchType = tx.category == 'Salary';
         }
-
         if (!matchType) return false;
-
-        if (_selectedDateRange != null) {
-          final start = DateTime(
-            _selectedDateRange!.start.year,
-            _selectedDateRange!.start.month,
-            _selectedDateRange!.start.day,
-          );
-          final end = DateTime(
-            _selectedDateRange!.end.year,
-            _selectedDateRange!.end.month,
-            _selectedDateRange!.end.day,
-            23,
-            59,
-            59,
-          );
-          return tx.date.isAfter(start.subtract(const Duration(seconds: 1))) &&
-              tx.date.isBefore(end);
-        } else {
-          return _isToday(tx.date);
-        }
+        return _isToday(tx.date);
       }).toList();
-      filteredTransactions.sort((a, b) => b.date.compareTo(a.date));
-      filteredTransactions = filteredTransactions.take(50).toList();
     }
 
     return PopScope(
-      canPop: !isSelectionMode,
+      canPop: _selectedIds.isEmpty,
       onPopInvokedWithResult: (didPop, result) {
-        if (!didPop && isSelectionMode) {
+        if (!didPop && _selectedIds.isNotEmpty) {
           setState(() => _selectedIds.clear());
         }
       },
       child: Scaffold(
         backgroundColor: profileProvider.scaffoldColor,
-
-        appBar: isSelectionMode
-            ? AppBar(
-                backgroundColor: Colors.red.shade700,
-                foregroundColor: Colors.white,
-                elevation: 2,
-                title: Text(
-                  '${_selectedIds.length} SELECTED',
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w900,
-                    fontSize: 18,
-                  ),
-                ),
-                leading: IconButton(
-                  icon: const Icon(Icons.close),
-                  onPressed: () => setState(() => _selectedIds.clear()),
-                ),
-                actions: [
-                  IconButton(
-                    icon: const Icon(Icons.delete_sweep_rounded, size: 28),
-                    onPressed: _bulkDelete,
-                  ),
-                ],
-              )
-            : null,
-        body: RefreshIndicator(
-          onRefresh: () async {
-            await syncProvider.syncAllToCloudSilently();
-            if (mounted) {
-              await syncProvider.syncCloudToLocalSilently(context: context);
-            }
-          },
-          child: CustomScrollView(
-            physics: const AlwaysScrollableScrollPhysics(
-              parent: BouncingScrollPhysics(),
-            ),
-          slivers: [
-
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: EdgeInsets.only(
-                  top: isSelectionMode ? 16.0 : 12,
-                  left: 16,
-                  right: 16,
-                  bottom: 16,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (!isSelectionMode)
-                      StatCard(
-                        tx: txProvider,
-                        profile: profileProvider,
-                        range: _selectedDateRange,
+        body: Column(
+          children: [
+            // Fixed Top Selection Mode Banner (Pinned at top, doesn't scroll away)
+            if (isSelectionMode)
+              SafeArea(
+                bottom: false,
+                child: Container(
+                  margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.red.shade700,
+                    borderRadius: BorderRadius.circular(16),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.red.withValues(alpha: 0.3),
+                        blurRadius: 10,
+                        offset: const Offset(0, 4),
                       ),
-                    const SizedBox(height: 16),
-
-                    if (reminderProvider.reminders.any(
-                      (r) => r.status == 'pending',
-                    )) ...[
-                      _buildReminderBanner(
-                        context,
-                        reminderProvider,
-                        profileProvider,
-                      ),
-                      const SizedBox(height: 16),
                     ],
-
-                    if (txProvider.pendingTransactions.isNotEmpty) ...[
-                      _buildPendingOrderBanner(
-                        context,
-                        txProvider,
-                        profileProvider,
-                      ),
-                      const SizedBox(height: 16),
-                    ],
-
-                    Text(
-                      'Payment Overview',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w800,
-                        color: profileProvider.textColor,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    _buildPaymentModeRow(txProvider, profileProvider),
-                    const SizedBox(height: 16),
-                    Text(
-                      AppStrings.quickActions,
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w800,
-                        color: profileProvider.textColor,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    _buildQuickActions(context),
-
-                    const SizedBox(height: 20),
-                    Row(
-                      children: [
-                        Text(
-                          'Recent Activity',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w800,
-                            color: profileProvider.textColor,
-                          ),
-                        ),
-                        if (_selectedDateRange != null)
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
                           IconButton(
-                            icon: const Icon(
-                              Icons.history_rounded,
-                              size: 18,
-                              color: Colors.blue,
-                            ),
-                            onPressed: () =>
-                                setState(() => _selectedDateRange = null),
+                            icon: const Icon(Icons.close, color: Colors.white),
+                            onPressed: () => setState(() => _selectedIds.clear()),
                           ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            physics: const BouncingScrollPhysics(),
-                            child: Row(
+                          const SizedBox(width: 4),
+                          Text(
+                            '${_selectedIds.length} SELECTED',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w900,
+                              fontSize: 15,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Row(
+                        children: [
+                          TextButton.icon(
+                            onPressed: () {
+                              setState(() {
+                                final visibleIds = filteredTransactions
+                                    .map((t) => t.id!)
+                                    .whereType<int>()
+                                    .toSet();
+                                final areAllSelected = visibleIds.isNotEmpty &&
+                                    visibleIds.every((id) => _selectedIds.contains(id));
+
+                                if (areAllSelected) {
+                                  _selectedIds.clear();
+                                } else {
+                                  _selectedIds.addAll(visibleIds);
+                                }
+                              });
+                            },
+                            icon: const Icon(Icons.select_all_rounded, color: Colors.white, size: 16),
+                            label: Text(
+                              filteredTransactions.isNotEmpty &&
+                                      filteredTransactions
+                                          .map((t) => t.id!)
+                                          .every((id) => _selectedIds.contains(id))
+                                  ? 'DESELECT ALL'
+                                  : 'SELECT ALL',
+                              style: const TextStyle(
+                                  color: Colors.white, fontWeight: FontWeight.bold, fontSize: 11),
+                            ),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              backgroundColor: Colors.white.withValues(alpha: 0.2),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+
+                          IconButton(
+                            icon: const Icon(Icons.delete_sweep_rounded, size: 24, color: Colors.white),
+                            onPressed: _bulkDelete,
+                            tooltip: 'Delete Selected',
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+            // Main Scrollable Dashboard Content
+            Expanded(
+              child: RefreshIndicator(
+                onRefresh: () async {
+                  await syncProvider.syncAllToCloudSilently();
+                  if (mounted) {
+                    await syncProvider.syncCloudToLocalSilently(context: context);
+                  }
+                },
+                child: CustomScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+                  slivers: [
+                    // 1. Top Header (Business Logo + Name + Location Pill + Cloud Icon + Bell & Profile Avatar)Bell & Profile Avatar)
+              SliverToBoxAdapter(
+                child: SafeArea(
+                  bottom: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Row(
+                          children: [
+                            // Business Logo Container
+                            Container(
+                              width: 44,
+                              height: 44,
+                              padding: const EdgeInsets.all(4),
+                              decoration: BoxDecoration(
+                                color: themeColor.withValues(alpha: 0.1),
+                                shape: BoxShape.circle,
+                              ),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(22),
+                                child: (profileProvider.logoPath.isNotEmpty && File(profileProvider.logoPath).existsSync())
+                                    ? Image.file(File(profileProvider.logoPath), fit: BoxFit.cover)
+                                    : Image.asset(
+                                        'assets/app_image/foodcart.png',
+                                        fit: BoxFit.contain,
+                                        errorBuilder: (_, __, ___) => Icon(
+                                          Icons.storefront_rounded,
+                                          color: themeColor,
+                                          size: 24,
+                                        ),
+                                      ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                _filterChip(
-                                  'Completed',
-                                  _selectedDateRange != null &&
-                                          _activeFilter == 'Completed'
-                                      ? filteredTransactions.length
-                                      : todayCompletedCount,
+                                Row(
+                                  children: [
+                                    Text(
+                                      'Apna Hisaab',
+                                      style: TextStyle(
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.w900,
+                                        color: profileProvider.textColor,
+                                        letterSpacing: -0.3,
+                                      ),
+                                    ),
+                                    if (profileProvider.isSysAdmin) ...[
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: Colors.purple.withValues(alpha: 0.15),
+                                          borderRadius: BorderRadius.circular(6),
+                                        ),
+                                        child: const Text(
+                                          'ADMIN',
+                                          style: TextStyle(
+                                            color: Colors.purple,
+                                            fontSize: 9,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
                                 ),
-                                const SizedBox(width: 8),
-                                if (todaySalaryCount > 0 ||
-                                    _activeFilter == 'Salary' ||
-                                    (_selectedDateRange != null &&
-                                        todaySalaryCount > 0)) ...[
-                                  _filterChip(
-                                    'Salary',
-                                    _selectedDateRange != null &&
-                                            _activeFilter == 'Salary'
-                                        ? filteredTransactions.length
-                                        : todaySalaryCount,
+                                Text(
+                                  profileProvider.businessName.isNotEmpty
+                                      ? profileProvider.businessName
+                                      : 'My Business',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: profileProvider.secondaryTextColor,
                                   ),
-                                  const SizedBox(width: 8),
-                                ],
-                                if (todayPurchaseCount > 0 ||
-                                    _activeFilter == 'Purchase' ||
-                                    _selectedDateRange != null) ...[
-                                  _filterChip(
-                                    'Purchase',
-                                    _selectedDateRange != null &&
-                                            _activeFilter == 'Purchase'
-                                        ? filteredTransactions.length
-                                        : todayPurchaseCount,
-                                  ),
-                                  const SizedBox(width: 8),
-                                ],
-                                if (txProvider
-                                    .pendingTransactions
-                                    .isNotEmpty) ...[
-                                  _filterChip(
-                                    'Pending',
-                                    txProvider.pendingTransactions.length,
-                                  ),
-                                ],
+                                ),
                               ],
                             ),
-                          ),
+                          ],
+                        ),
+
+                        Row(
+                          children: [
+                            // Compact Cloud Sync Icon
+                            _buildCloudSyncIconButton(syncProvider, profileProvider),
+                            const SizedBox(width: 4),
+
+                            // Real-Time Notification Bell
+                            Stack(
+                              children: [
+                                IconButton(
+                                  icon: Icon(
+                                    Icons.notifications_none_rounded,
+                                    size: 24,
+                                    color: profileProvider.textColor,
+                                  ),
+                                  onPressed: () => _showUnifiedNotificationsSheet(
+                                    context,
+                                    txProvider,
+                                    itemProvider,
+                                    reminderProvider,
+                                    staffProvider,
+                                    profileProvider,
+                                  ),
+                                ),
+                                if (lowStockItemsCount > 0 ||
+                                    pendingRemindersCount > 0 ||
+                                    txProvider.pendingTransactions.any((t) => t.date.isBefore(DateTime.now().subtract(const Duration(minutes: 15)))))
+                                  Positioned(
+                                    right: 8,
+                                    top: 8,
+                                    child: Container(
+                                      width: 8,
+                                      height: 8,
+                                      decoration: const BoxDecoration(
+                                        color: Colors.red,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(width: 4),
+
+                            // Admin Panel Icon (if Admin/SysAdmin)
+                            if (profileProvider.isSysAdmin || profileProvider.adminRole != 'user') ...[
+                              IconButton(
+                                icon: const Icon(
+                                  Icons.admin_panel_settings_rounded,
+                                  size: 22,
+                                  color: Colors.purple,
+                                ),
+                                tooltip: 'Admin Console',
+                                onPressed: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(builder: (c) => const AdminPanelScreen()),
+                                  );
+                                },
+                              ),
+                              const SizedBox(width: 2),
+                            ],
+
+                            // User Profile Avatar (Tapping opens ProfileScreen!)
+                            InkWell(
+                              onTap: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(builder: (c) => const ProfileScreen()),
+                                );
+                              },
+                              borderRadius: BorderRadius.circular(18),
+                              child: Container(
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(
+                                  color: themeColor.withValues(alpha: 0.15),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: themeColor.withValues(alpha: 0.3),
+                                    width: 1.5,
+                                  ),
+                                ),
+                                child: Icon(Icons.person, color: themeColor, size: 20),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
-                    const SizedBox(height: 12),
-                  ],
-                ),
-              ),
-            ),
-
-
-            if (filteredTransactions.isEmpty)
-              const SliverToBoxAdapter(child: SizedBox.shrink())
-            else
-              SliverPadding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                sliver: SliverList(
-                  delegate: SliverChildBuilderDelegate((context, index) {
-                    final tx = filteredTransactions[index];
-                    final isSelected = _selectedIds.contains(tx.id);
-                    _itemKeys[tx.id!] ??= GlobalKey();
-                    if (tx.status == 'pending') {
-                      return _buildPendingOrderCard(
-                        context,
-                        tx,
-                        profileProvider,
-                        txProvider,
-                      );
-                    }
-                    return Container(
-                      key: _itemKeys[tx.id!],
-                      child: _buildModernTransactionTile(
-                        context,
-                        tx,
-                        profileProvider,
-                        isSelected,
-                      ),
-                    );
-                  }, childCount: filteredTransactions.length),
-                ),
-              ),
-
-            const SliverToBoxAdapter(child: SizedBox(height: 100)),
-          ],
-        ),
-      ),
-    ));
-  }
-
-  void _showPendingOrdersSheet(
-    BuildContext context,
-    TransactionProvider txProvider,
-    ProfileProvider profile,
-  ) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) => DraggableScrollableSheet(
-        initialChildSize: 0.8,
-        minChildSize: 0.5,
-        maxChildSize: 0.95,
-        builder: (_, scrollController) => Container(
-          decoration: BoxDecoration(
-            color: profile.cardColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: Column(
-            children: [
-              const SizedBox(height: 12),
-              Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: Colors.grey.withValues(alpha: 0.3),
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-              const SizedBox(height: 20),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    'PENDING ORDERS',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w900,
-                      fontSize: 18,
-                      color: profile.textColor,
-                      letterSpacing: 1,
-                    ),
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.orange.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Consumer<TransactionProvider>(
-                      builder: (context, provider, _) => Text(
-                        '${provider.pendingTransactions.length}',
-                        style: const TextStyle(
-                          color: Colors.orange,
-                          fontWeight: FontWeight.bold,
+                ),
+              ),
+
+              // Location Pill Sub-Header
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 2.0),
+                  child: Row(
+                    children: [
+                      Icon(Icons.location_on_outlined, size: 14, color: profileProvider.secondaryTextColor),
+                      const SizedBox(width: 4),
+                      Text(
+                        profileProvider.address.isNotEmpty
+                            ? "${profileProvider.address} (Active)"
+                            : "Main Street Food Cart (Active)",
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: profileProvider.secondaryTextColor,
                         ),
                       ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 20),
-              Expanded(
-                child: Consumer<TransactionProvider>(
-                  builder: (context, provider, _) => ListView.builder(
-                    controller: scrollController,
-                    itemCount: provider.pendingTransactions.length,
-                    itemBuilder: (context, index) {
-                      final tx = provider.pendingTransactions[index];
-                      // Auto-expand the first item or when it's the only one left
-                      return _buildPendingOrderCard(
-                        context,
-                        tx,
-                        profile,
-                        provider,
-                        isInsideSheet: true,
-                        initiallyExpanded: index == 0,
-                      );
-                    },
+                    ],
                   ),
                 ),
               ),
+
+              // Dynamic Date & Shift Bar
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+                  child: Text(
+                    "Today • ${_getDynamicShiftName()} • Live",
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      color: profileProvider.textColor,
+                    ),
+                  ),
+                ),
+              ),
+
+              // ✨ 2. Hero Total Sales Card
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                  child: Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [
+                          themeColor,
+                          themeColor.withValues(alpha: 0.85),
+                        ],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
+                      borderRadius: BorderRadius.circular(22),
+                      boxShadow: [
+                        BoxShadow(
+                          color: themeColor.withValues(alpha: 0.3),
+                          blurRadius: 16,
+                          offset: const Offset(0, 8),
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Row(
+                              children: const [
+                                Icon(Icons.auto_awesome, color: Colors.white70, size: 16),
+                                SizedBox(width: 6),
+                                Text(
+                                  "TODAY'S TOTAL SALES",
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w900,
+                                    color: Colors.white70,
+                                    letterSpacing: 1.2,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            IconButton(
+                              constraints: const BoxConstraints(),
+                              padding: EdgeInsets.zero,
+                              icon: Icon(
+                                !showAmount ? Icons.visibility_off : Icons.visibility,
+                                color: Colors.white70,
+                                size: 18,
+                              ),
+                              onPressed: () => profileProvider.toggleAmountVisibility(context),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.baseline,
+                          textBaseline: TextBaseline.alphabetic,
+                          children: [
+                            Text(
+                              !showAmount
+                                  ? '₹ • • • • •'
+                                  : '₹${NumberFormat('#,##,###').format(todaySales)}',
+                              style: const TextStyle(
+                                fontSize: 28,
+                                fontWeight: FontWeight.w900,
+                                color: Colors.white,
+                                letterSpacing: -0.5,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.25),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Text(
+                                '${salesGrowth >= 0 ? "+" : ""}${salesGrowth.toStringAsFixed(1)}% vs yesterday',
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+
+                        Row(
+                          children: [
+                            Text(
+                              '$todayCompletedCount Orders',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white,
+                              ),
+                            ),
+                            const Text('   •   ', style: TextStyle(color: Colors.white54)),
+                            Text(
+                              !showAmount ? '**** Avg Bill' : '₹${avgBill.toStringAsFixed(0)} Avg Bill',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white,
+                              ),
+                            ),
+                            const Text('   •   ', style: TextStyle(color: Colors.white54)),
+                            Text(
+                              !showAmount ? '**** Est. Profit' : '₹${estProfit.toStringAsFixed(0)} Est. Profit',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const Divider(height: 24, color: Colors.white24),
+
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            _buildPaymentMethodPill(
+                              icon: Icons.payments_rounded,
+                              label: 'Cash',
+                              amount: !showAmount ? '****' : '₹${NumberFormat('#,##,###').format(todayCash)}',
+                            ),
+                            _buildPaymentMethodPill(
+                              icon: Icons.qr_code_2_rounded,
+                              label: 'UPI',
+                              amount: !showAmount ? '****' : '₹${NumberFormat('#,##,###').format(todayUpi)}',
+                            ),
+                            _buildPaymentMethodPill(
+                              icon: Icons.credit_card_rounded,
+                              label: 'Credit',
+                              amount: !showAmount ? '****' : '₹${NumberFormat('#,##,###').format(todayCredit)}',
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SliverToBoxAdapter(child: SizedBox(height: 16)),
+
+              // 3. Primary Quick Action Cards
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 10.0),
+                  child: Column(
+                    children: [
+                      GestureDetector(
+                        onTap: () {
+                          if (Provider.of<StaffAuthProvider>(context, listen: false).hasPermission('can_sale')) {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(builder: (c) => const EntryScreen(initialType: 'sale')),
+                            );
+                          } else {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Sale permission required')),
+                            );
+                          }
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              colors: [
+                                Colors.orange.shade700,
+                                Colors.deepOrange.shade600,
+                              ],
+                            ),
+                            borderRadius: BorderRadius.circular(18),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.orange.withValues(alpha: 0.3),
+                                blurRadius: 12,
+                                offset: const Offset(0, 6),
+                              ),
+                            ],
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.25),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(Icons.add, color: Colors.white, size: 24),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: const [
+                                    Text(
+                                      'NEW ORDER / QUICK BILL',
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w900,
+                                        color: Colors.white,
+                                        letterSpacing: 0.5,
+                                      ),
+                                    ),
+                                    SizedBox(height: 2),
+                                    Text(
+                                      'Tap to start taking orders',
+                                      style: TextStyle(fontSize: 11, color: Colors.white70),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const Text('🍔🌯🥤\n🍟🥟', textAlign: TextAlign.center, style: TextStyle(fontSize: 16)),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+
+                      GestureDetector(
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(builder: (c) => const EntryScreen(initialType: 'purchase')),
+                          );
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                          decoration: BoxDecoration(
+                            color: profileProvider.cardColor,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: themeColor.withValues(alpha: 0.3)),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.add, color: themeColor, size: 20),
+                              const SizedBox(width: 10),
+                              Text(
+                                '+ Purchase Entry (Add Stock)',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.bold,
+                                  color: themeColor,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+              // BANNER: Pending Orders Banner
+              if (txProvider.pendingTransactions.isNotEmpty)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                    child: _buildPendingOrderBanner(context, txProvider, profileProvider, allMasterTxs),
+                  ),
+                ),
+
+              // 5. Crucial Cart Alerts Row
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Crucial Cart Alerts',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w900,
+                          color: profileProvider.textColor,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: GestureDetector(
+                              onTap: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(builder: (c) => const PurchaseReminderScreen()),
+                                );
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(
+                                  color: profileProvider.cardColor,
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(color: profileProvider.isDarkMode ? Colors.white10 : Colors.grey.shade200),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.all(8),
+                                      decoration: BoxDecoration(
+                                        color: Colors.orange.withValues(alpha: 0.1),
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: const Icon(Icons.assignment_outlined, color: Colors.orange, size: 20),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            '${lowStockItemsCount + pendingRemindersCount} Items to Buy',
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w800,
+                                              color: profileProvider.textColor,
+                                            ),
+                                          ),
+                                          const Text(
+                                            'Low stock & purchase reminders',
+                                            style: TextStyle(fontSize: 10, color: Colors.grey),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+
+                          Expanded(
+                            child: GestureDetector(
+                              onTap: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(builder: (c) => const StaffScreen()),
+                                );
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(
+                                  color: profileProvider.cardColor,
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(color: profileProvider.isDarkMode ? Colors.white10 : Colors.grey.shade200),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.all(8),
+                                      decoration: BoxDecoration(
+                                        color: themeColor.withValues(alpha: 0.1),
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Icon(Icons.people_outline_rounded, color: themeColor, size: 20),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            '$totalStaffCount Staff Active',
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w800,
+                                              color: profileProvider.textColor,
+                                            ),
+                                          ),
+                                          const Text(
+                                            'Attendance',
+                                            style: TextStyle(fontSize: 10, color: Colors.grey),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+              // 6. FULLY DYNAMIC SALES TREND & PEAK HOURS CHART
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+                  child: Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: profileProvider.cardColor,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: profileProvider.isDarkMode ? Colors.white10 : Colors.grey.shade200),
+                    ),
+                    child: Column(
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'Sales Trend & Peak Hours',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w900,
+                                color: profileProvider.textColor,
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: Colors.orange.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                peakHourText,
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.orange,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 20),
+
+                        // Dynamic Smooth Bezier Curve Chart Painter
+                        SizedBox(
+                          height: 90,
+                          width: double.infinity,
+                          child: CustomPaint(
+                            painter: _SalesTrendChartPainter(
+                              values: [lunchSales, afternoonSales, eveningSales, nightSales],
+                              themeColor: themeColor,
+                              isDarkMode: profileProvider.isDarkMode,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+
+                        // DYNAMIC REAL TIME SLOT LABELS BELOW CHART
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              '11AM - 3PM',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: maxBucketSales > 0 && maxBucketSales == lunchSales ? FontWeight.bold : FontWeight.normal,
+                                color: maxBucketSales > 0 && maxBucketSales == lunchSales ? profileProvider.textColor : profileProvider.secondaryTextColor,
+                              ),
+                            ),
+                            Text(
+                              '3PM - 6PM',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: maxBucketSales > 0 && maxBucketSales == afternoonSales ? FontWeight.bold : FontWeight.normal,
+                                color: maxBucketSales > 0 && maxBucketSales == afternoonSales ? profileProvider.textColor : profileProvider.secondaryTextColor,
+                              ),
+                            ),
+                            Text(
+                              '6PM - 9PM',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: maxBucketSales > 0 && maxBucketSales == eveningSales ? FontWeight.bold : FontWeight.normal,
+                                color: maxBucketSales > 0 && maxBucketSales == eveningSales ? profileProvider.textColor : profileProvider.secondaryTextColor,
+                              ),
+                            ),
+                            Text(
+                              '9PM - 12AM',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: maxBucketSales > 0 && maxBucketSales == nightSales ? FontWeight.bold : FontWeight.normal,
+                                color: maxBucketSales > 0 && maxBucketSales == nightSales ? profileProvider.textColor : profileProvider.secondaryTextColor,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+
+              // 7. Recent Activity List with DYNAMIC FILTER CHIPS
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            'Recent Activity',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              color: profileProvider.textColor,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              physics: const BouncingScrollPhysics(),
+                              child: Row(
+                                children: [
+                                  if (todayCompletedCount > 0 || _activeFilter == 'Completed') ...[
+                                    _filterChip('Completed', todayCompletedCount),
+                                    const SizedBox(width: 8),
+                                  ],
+                                  if (txProvider.pendingTransactions.isNotEmpty || _activeFilter == 'Pending') ...[
+                                    _filterChip('Pending', txProvider.pendingTransactions.length),
+                                    const SizedBox(width: 8),
+                                  ],
+                                  if (todayPurchaseCount > 0 || _activeFilter == 'Purchase') ...[
+                                    _filterChip('Purchase', todayPurchaseCount),
+                                    const SizedBox(width: 8),
+                                  ],
+                                  if (todaySalaryCount > 0 || _activeFilter == 'Salary') ...[
+                                    _filterChip('Salary', todaySalaryCount),
+                                    const SizedBox(width: 8),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                  ),
+                ),
+              ),
+
+              if (filteredTransactions.isEmpty)
+                const SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.all(24.0),
+                    child: Center(
+                      child: Text(
+                        'No transactions recorded for this category today',
+                        style: TextStyle(color: Colors.grey, fontSize: 13),
+                      ),
+                    ),
+                  ),
+                )
+              else
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  sliver: SliverList(
+                    delegate: SliverChildBuilderDelegate((context, index) {
+                      final tx = filteredTransactions[index];
+                      final isSelected = _selectedIds.contains(tx.id);
+                      _itemKeys[tx.id!] ??= GlobalKey();
+
+                      return _buildTransactionCard(context, tx, isSelected, profileProvider, txProvider, itemProvider, allMasterTxs);
+                    }, childCount: filteredTransactions.length),
+                  ),
+                ),
+              const SliverToBoxAdapter(child: SizedBox(height: 80)),
             ],
           ),
         ),
       ),
+    ],
+  ),
+),
+);
+  }
+
+  // Pending Orders Sheet
+  void _showPendingOrdersSheet(
+    BuildContext context,
+    TransactionProvider txProvider,
+    ProfileProvider profile,
+    List<TransactionModel> allMasterTxs,
+  ) {
+    final itemProvider = Provider.of<ItemProvider>(context, listen: false);
+
+    AppBottomSheet.show(
+      context: context,
+      profile: profile,
+      showHandle: true,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      child: StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final pendingList = txProvider.pendingTransactions.where((tx) {
+            if (_pendingSearchQuery.isEmpty) return true;
+            final query = _pendingSearchQuery.toLowerCase();
+            final matchesId = tx.id.toString().contains(query);
+            final matchesItems = tx.itemSnapshots.any((i) => i.name.toLowerCase().contains(query));
+            return matchesId || matchesItems;
+          }).toList();
+
+          return SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      "PENDING ORDERS",
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                        color: profile.textColor,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: Colors.orange,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        "${txProvider.pendingTransactions.length} Orders",
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+
+                Container(
+                  decoration: BoxDecoration(
+                    color: profile.isDarkMode ? Colors.white10 : const Color(0xFFF2F4F8),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: TextField(
+                    onChanged: (val) => setSheetState(() => _pendingSearchQuery = val),
+                    style: TextStyle(fontSize: 13, color: profile.textColor),
+                    decoration: InputDecoration(
+                      hintText: "Search order or item...",
+                      hintStyle: TextStyle(fontSize: 12, color: profile.secondaryTextColor),
+                      prefixIcon: Icon(Icons.search, size: 18, color: profile.secondaryTextColor),
+                      border: InputBorder.none,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                if (pendingList.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 24),
+                    child: Center(
+                      child: Text(
+                        _pendingSearchQuery.isNotEmpty
+                            ? "No pending orders found matching '$_pendingSearchQuery'"
+                            : "No pending active orders",
+                        style: TextStyle(color: profile.secondaryTextColor, fontSize: 13),
+                      ),
+                    ),
+                  )
+                else
+                  ...pendingList.map((txItem) {
+                    final isExpanded = _expandedOrderId == txItem.id || pendingList.length == 1;
+                    final snapshots = txItem.itemSnapshots;
+                    final firstItemName = snapshots.isNotEmpty ? snapshots.first.name : "Order";
+                    final formattedBillNum = getFormattedBillNumber(txItem, allMasterTxs);
+
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      decoration: BoxDecoration(
+                        color: profile.cardColor,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(
+                          color: profile.isDarkMode ? Colors.white10 : const Color(0xFFE4E8F0),
+                          width: 1,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.03),
+                            blurRadius: 8,
+                            offset: const Offset(0, 3),
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        children: [
+                          InkWell(
+                            onTap: () {
+                              setSheetState(() {
+                                if (_expandedOrderId == txItem.id) {
+                                  _expandedOrderId = null;
+                                } else {
+                                  _expandedOrderId = txItem.id;
+                                }
+                              });
+                            },
+                            borderRadius: BorderRadius.circular(18),
+                            child: Padding(
+                              padding: const EdgeInsets.all(14.0),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.all(10),
+                                    decoration: BoxDecoration(
+                                      color: Colors.orange.withValues(alpha: 0.15),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: const Icon(Icons.timer_outlined, color: Colors.orange, size: 20),
+                                  ),
+                                  const SizedBox(width: 12),
+
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          "Order #$formattedBillNum • $firstItemName",
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w900,
+                                            fontSize: 14,
+                                            color: profile.textColor,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          "${DateFormat('hh:mm a').format(txItem.date)} • ${txItem.customerContact.isNotEmpty ? txItem.customerContact : 'Dine-in'}",
+                                          style: TextStyle(fontSize: 11, color: profile.secondaryTextColor),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: Colors.orange.withValues(alpha: 0.12),
+                                            borderRadius: BorderRadius.circular(8),
+                                          ),
+                                          child: Text(
+                                            "Pending • ${txItem.customerContact.isNotEmpty ? 'Takeaway' : 'Dine-in'}",
+                                            style: const TextStyle(
+                                              fontSize: 9,
+                                              fontWeight: FontWeight.bold,
+                                              color: Colors.orange,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+
+                                  Column(
+                                    crossAxisAlignment: CrossAxisAlignment.end,
+                                    children: [
+                                      Text(
+                                        "₹${txItem.amount.toStringAsFixed(0)}",
+                                        style: const TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w900,
+                                          color: Colors.orange,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Icon(
+                                        isExpanded ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
+                                        color: profile.secondaryTextColor,
+                                        size: 20,
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+
+                          if (isExpanded) ...[
+                            const Divider(height: 1),
+                            Padding(
+                              padding: const EdgeInsets.all(14.0),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  ...snapshots.asMap().entries.map((entry) {
+                                    final itemIndex = entry.key;
+                                    final snapshot = entry.value;
+
+                                    return Padding(
+                                      padding: const EdgeInsets.symmetric(vertical: 4.0),
+                                      child: Row(
+                                        children: [
+                                          Checkbox(
+                                            value: snapshot.checked,
+                                            activeColor: Colors.orange,
+                                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+                                            onChanged: (val) async {
+                                              final updatedList = List<TransactionItemSnapshot>.from(snapshots);
+                                              updatedList[itemIndex] = snapshot.copyWith(checked: val ?? false);
+                                              await txProvider.updateTransactionSnapshots(txItem.id, updatedList);
+                                              setSheetState(() {});
+                                            },
+                                          ),
+                                          const SizedBox(width: 2),
+
+                                          Expanded(
+                                            child: Text(
+                                              "${snapshot.name} (${snapshot.variant} x ${snapshot.qty.toStringAsFixed(0)})",
+                                              style: TextStyle(
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.bold,
+                                                decoration: snapshot.checked ? TextDecoration.lineThrough : TextDecoration.none,
+                                                color: snapshot.checked ? Colors.grey : profile.textColor,
+                                              ),
+                                            ),
+                                          ),
+
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: profile.isDarkMode ? Colors.white12 : Colors.grey.shade100,
+                                              borderRadius: BorderRadius.circular(10),
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                InkWell(
+                                                  onTap: () async {
+                                                    if (snapshot.qty > 1) {
+                                                      final updatedList = List<TransactionItemSnapshot>.from(snapshots);
+                                                      updatedList[itemIndex] = snapshot.copyWith(qty: snapshot.qty - 1);
+                                                      await txProvider.updateTransactionSnapshots(txItem.id, updatedList);
+                                                      setSheetState(() {});
+                                                    }
+                                                  },
+                                                  child: const Padding(
+                                                    padding: EdgeInsets.all(2.0),
+                                                    child: Icon(Icons.remove, size: 14),
+                                                  ),
+                                                ),
+                                                Padding(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 6.0),
+                                                  child: Text(
+                                                    snapshot.qty.toStringAsFixed(1),
+                                                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: profile.textColor),
+                                                  ),
+                                                ),
+                                                InkWell(
+                                                  onTap: () async {
+                                                    final updatedList = List<TransactionItemSnapshot>.from(snapshots);
+                                                    updatedList[itemIndex] = snapshot.copyWith(qty: snapshot.qty + 1);
+                                                    await txProvider.updateTransactionSnapshots(txItem.id, updatedList);
+                                                    setSheetState(() {});
+                                                  },
+                                                  child: const Padding(
+                                                    padding: EdgeInsets.all(2.0),
+                                                    child: Icon(Icons.add, size: 14),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  }),
+
+                                  const Divider(height: 20),
+
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      const Text(
+                                        "SUBTOTAL",
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                          color: Colors.grey,
+                                        ),
+                                      ),
+                                      Text(
+                                        "₹${txItem.amount.toStringAsFixed(0)}",
+                                        style: TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w900,
+                                          color: profile.textColor,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 16),
+
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: OutlinedButton.icon(
+                                          onPressed: () {
+                                            Navigator.pop(context);
+                                            Navigator.push(
+                                              context,
+                                              MaterialPageRoute(
+                                                builder: (c) => EntryScreen(transaction: txItem),
+                                              ),
+                                            );
+                                          },
+                                          icon: const Icon(Icons.add_shopping_cart_rounded, size: 16),
+                                          label: const Text("Add More", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11)),
+                                          style: OutlinedButton.styleFrom(
+                                            padding: const EdgeInsets.symmetric(vertical: 12),
+                                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+
+                                      Expanded(
+                                        child: ElevatedButton.icon(
+                                          onPressed: () {
+                                            Navigator.pop(context);
+                                            final cartItems = _convertSnapshotsToCart(txItem.itemSnapshots);
+                                            Navigator.push(
+                                              context,
+                                              MaterialPageRoute(
+                                                builder: (c) => CartDetailsScreen(
+                                                  cart: cartItems,
+                                                  type: txItem.type,
+                                                  selectedCategory: txItem.category.isNotEmpty ? txItem.category : 'All',
+                                                  selectedDate: txItem.date,
+                                                  existingTransaction: txItem,
+                                                ),
+                                              ),
+                                            );
+                                          },
+                                          icon: const Icon(Icons.receipt_long_rounded, size: 16),
+                                          label: const Text("COMPLETE BILL", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11)),
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor: Colors.orange,
+                                            foregroundColor: Colors.white,
+                                            padding: const EdgeInsets.symmetric(vertical: 12),
+                                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+
+                                      IconButton(
+                                        onPressed: () async {
+                                          await txProvider.softDeleteTransaction(txItem.id!, itemProvider);
+                                          setSheetState(() {});
+                                        },
+                                        icon: const Icon(Icons.delete_outline, color: Colors.red),
+                                        style: IconButton.styleFrom(
+                                          backgroundColor: Colors.red.withValues(alpha: 0.1),
+                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  }),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 
-  Widget _buildPendingOrderCard(
+  List<CartItem> _convertSnapshotsToCart(List<TransactionItemSnapshot> snapshots) {
+    return snapshots.map((s) {
+      return CartItem(
+        item: ItemModel(
+          id: s.id,
+          name: s.name,
+          category: s.category,
+          unit: s.unit.isNotEmpty ? s.unit : 'pcs',
+          minStock: 0,
+          currentStock: 0,
+          price: s.price,
+          halfPrice: s.halfPrice,
+          purchasePrice: s.purchasePrice,
+          transportCost: s.transportCost,
+          itemType: s.itemType,
+        ),
+        quantity: s.qty,
+        price: s.price,
+        variant: s.variant,
+        unit: s.unit.isNotEmpty ? s.unit : 'pcs',
+        extraPieces: s.extraQty,
+        extraPrice: s.extraPrice,
+        servingMethod: s.servingMethod,
+        tableNumber: s.tableNumber,
+      );
+    }).toList();
+  }
+
+  // Unified Real-Time Notifications Sheet (Staff Alerts, Low Stock, Purchase Reminders & Delayed Orders >15 mins)
+  void _showUnifiedNotificationsSheet(
     BuildContext context,
-    TransactionModel tx,
+    TransactionProvider txProvider,
+    ItemProvider itemProvider,
+    PurchaseReminderProvider reminderProvider,
+    StaffProvider staffProvider,
     ProfileProvider profile,
-    TransactionProvider provider, {
-    bool isInsideSheet = false,
-    bool initiallyExpanded = false,
-  }) {
-    final itemProvider = Provider.of<ItemProvider>(context, listen: false);
-    final double discount = tx.discountValue;
+  ) {
+    final delayedPendingTxs = txProvider.pendingTransactions.where((tx) {
+      return tx.date.isBefore(DateTime.now().subtract(const Duration(minutes: 15)));
+    }).toList();
 
-    // Ensure key exists, but only use GlobalKey if NOT inside sheet to avoid duplicate key error
-    Key? widgetKey;
-    if (!isInsideSheet) {
-      _itemKeys[tx.id!] ??= GlobalKey();
-      widgetKey = _itemKeys[tx.id!];
-    } else {
-      widgetKey = ValueKey('sheet_${tx.id}');
-    }
+    final lowStockItems = itemProvider.pendingAlertItems;
+    final pendingReminders = reminderProvider.reminders.where((r) => r.status == 'pending').toList();
+    final hasAnyAlert = delayedPendingTxs.isNotEmpty || lowStockItems.isNotEmpty || pendingReminders.isNotEmpty;
 
-    return Container(
-      key: widgetKey,
-      margin: const EdgeInsets.only(bottom: 16),
-      decoration: BoxDecoration(
-        color: profile.cardColor,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: Colors.orange.withValues(alpha: 0.2)),
-      ),
-      child: ExpansionTile(
-        initiallyExpanded: initiallyExpanded,
-        onExpansionChanged: (isExpanded) {
-          if (isExpanded && !isInsideSheet) {
-            Future.delayed(const Duration(milliseconds: 300), () {
-              if (!context.mounted) return;
-              final ctx = _itemKeys[tx.id]?.currentContext;
-              if (ctx != null && ctx.mounted) {
-                Scrollable.ensureVisible(
-                  ctx,
-                  duration: const Duration(milliseconds: 500),
-                  curve: Curves.easeInOut,
-                );
-              }
-            });
-          }
-        },
-        shape: const RoundedRectangleBorder(side: BorderSide.none),
-        collapsedShape: const RoundedRectangleBorder(side: BorderSide.none),
-        tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        leading: Container(
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: Colors.orange.withValues(alpha: 0.1),
-            shape: BoxShape.circle,
-          ),
-          child: const Icon(
-            Icons.timer_outlined,
-            color: Colors.orange,
-            size: 20,
-          ),
-        ),
-        title: Text(
-          _getSmartItemTitle(tx),
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            fontSize: 14,
-            color: profile.textColor,
-          ),
-        ),
-        subtitle: Text(
-          DateFormat('hh:mm a').format(tx.date),
-          style: TextStyle(fontSize: 11, color: profile.secondaryTextColor),
-        ),
-        trailing: Text(
-          '${profile.currencySymbol}${tx.amount.toStringAsFixed(0)}',
-          style: const TextStyle(
-            fontWeight: FontWeight.w900,
-            fontSize: 16,
-            color: Colors.orange,
-          ),
-        ),
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Divider(),
-                const SizedBox(height: 8),
-                ...tx.parsedItems.map((item) {
-                  final bool isChecked = item['checked'] == 'true';
-                  final qty = double.tryParse(item['qty'] ?? '1') ?? 1;
-                  final double exQty =
-                      double.tryParse(item['extra_qty'] ?? '0') ?? 0;
-                  final double exPrice =
-                      double.tryParse(item['extra_price'] ?? '0') ?? 0;
-                  final bool hasExtras = exQty > 0 || exPrice > 0;
+    AppBottomSheet.show(
+      context: context,
+      profile: profile,
+      title: "Real-Time System Notifications",
+      child: StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // DELAYED PENDING ORDERS (> 15 MINS)
+              if (delayedPendingTxs.isNotEmpty) ...[
+                Text(
+                  "DELAYED PENDING ORDERS (> 15 MINS)",
+                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.orange.shade800, letterSpacing: 1),
+                ),
+                const SizedBox(height: 6),
+                ...delayedPendingTxs.map((tx) {
+                  final minsAgo = DateTime.now().difference(tx.date).inMinutes;
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    decoration: BoxDecoration(
+                      color: Colors.orange.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.orange.withValues(alpha: 0.2)),
+                    ),
+                    child: ListTile(
+                      dense: true,
+                      leading: const CircleAvatar(radius: 14, backgroundColor: Colors.orange, child: Icon(Icons.timer_outlined, color: Colors.white, size: 16)),
+                      title: Text("Order #${tx.id} • Delay $minsAgo mins", style: TextStyle(fontWeight: FontWeight.bold, color: profile.textColor, fontSize: 13)),
+                      subtitle: Text("Amount: ₹${tx.amount.toStringAsFixed(0)} • Tap to review order", style: TextStyle(fontSize: 11, color: profile.secondaryTextColor)),
+                      trailing: const Icon(Icons.chevron_right_rounded, color: Colors.orange, size: 20),
+                      onTap: () {
+                        Navigator.pop(context);
+                        _showTransactionDetailSheet(context, tx);
+                      },
+                    ),
+                  );
+                }),
+                const SizedBox(height: 14),
+              ],
 
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
+              // LOW STOCK WARNINGS
+              if (lowStockItems.isNotEmpty) ...[
+                Text(
+                  "CRITICAL LOW STOCK WARNINGS",
+                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.red.shade700, letterSpacing: 1),
+                ),
+                const SizedBox(height: 6),
+                ...lowStockItems.take(5).map((item) {
+                  return ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: CircleAvatar(
+                      radius: 14,
+                      backgroundColor: Colors.red.withValues(alpha: 0.1),
+                      child: const Icon(Icons.inventory_2_outlined, color: Colors.red, size: 16),
+                    ),
+                    title: Text("${item.name} is Low in Stock", style: TextStyle(fontWeight: FontWeight.bold, color: profile.textColor, fontSize: 13)),
+                    subtitle: Text("Available: ${item.currentStock.toStringAsFixed(0)} (Min: ${item.minStock.toStringAsFixed(0)})", style: TextStyle(fontSize: 11, color: profile.secondaryTextColor)),
+                    trailing: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(color: Colors.red.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(8)),
+                      child: const Text("BUY NOW", style: TextStyle(color: Colors.red, fontSize: 10, fontWeight: FontWeight.bold)),
+                    ),
+                    onTap: () {
+                      Navigator.pop(context);
+                      Navigator.push(context, MaterialPageRoute(builder: (c) => const PurchaseReminderScreen()));
+                    },
+                  );
+                }),
+                const SizedBox(height: 14),
+              ],
+
+              // PURCHASE REMINDERS INLINE ACTIONS
+              if (pendingReminders.isNotEmpty) ...[
+                Text(
+                  "PENDING VENDOR PURCHASE CHECKLIST",
+                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: profile.themeColor, letterSpacing: 1),
+                ),
+                const SizedBox(height: 6),
+                ...pendingReminders.take(5).map((rem) {
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: profile.themeColor.withValues(alpha: 0.06),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: profile.themeColor.withValues(alpha: 0.15)),
+                    ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
                           children: [
-                            InkWell(
-                              onTap: () {
-                                final double itemQty =
-                                    double.tryParse(item['qty'] ?? '1') ?? 1.0;
-                                provider.toggleItemCheck(
-                                  tx.id!,
-                                  item['name']!,
-                                  itemQty,
-                                  !isChecked,
-                                );
-                              },
-                              child: Icon(
-                                isChecked
-                                    ? Icons.check_box_rounded
-                                    : Icons.check_box_outline_blank_rounded,
-                                color: isChecked
-                                    ? Colors.green
-                                    : Colors.orange.withValues(alpha: 0.5),
-                                size: 22,
-                              ),
+                            CircleAvatar(
+                              radius: 14,
+                              backgroundColor: profile.themeColor.withValues(alpha: 0.12),
+                              child: Icon(Icons.playlist_add_check_rounded, color: profile.themeColor, size: 16),
                             ),
-                            const SizedBox(width: 12),
+                            const SizedBox(width: 10),
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(
-                                    item['name'] ?? 'Item',
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      color: isChecked
-                                          ? profile.secondaryTextColor
-                                          : profile.textColor,
-                                      fontWeight: FontWeight.w700,
-                                      decoration: isChecked
-                                          ? TextDecoration.lineThrough
-                                          : null,
-                                    ),
-                                  ),
-                                  Text(
-                                    '${item['display'] ?? ''} • ${item['serving_method'] ?? 'Dine-in'} • ${profile.currencySymbol}${item['price']}',
-                                    style: TextStyle(
-                                      fontSize: 10,
-                                      color: profile.secondaryTextColor,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
+                                  Text(rem.itemName, style: TextStyle(fontWeight: FontWeight.bold, color: profile.textColor, fontSize: 13)),
+                                  Text("Category: ${rem.category} • Qty: ${rem.quantity.toStringAsFixed(0)}", style: TextStyle(fontSize: 11, color: profile.secondaryTextColor)),
                                 ],
                               ),
                             ),
-                            Row(
-                              children: [
-                                _qtyEditBtn(Icons.remove, () {
-                                  try {
-                                    final masterItem = itemProvider.items
-                                        .firstWhere(
-                                          (i) => i.name == item['name'],
-                                        );
-                                    bool hasHalf =
-                                        masterItem.halfPrice != null &&
-                                        masterItem.halfPrice! > 0;
-                                    provider.addPortionToPending(
-                                      tx.id!,
-                                      item['name']!,
-                                      hasHalf,
-                                      true,
-                                      itemProvider,
-                                    );
-                                  } catch (_) {}
-                                }),
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                  ),
-                                  child: Text(
-                                    qty == 0.5
-                                        ? "Half"
-                                        : qty.toStringAsFixed(1),
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 13,
-                                    ),
-                                  ),
-                                ),
-                                _qtyEditBtn(Icons.add, () {
-                                  try {
-                                    final masterItem = itemProvider.items
-                                        .firstWhere(
-                                          (i) => i.name == item['name'],
-                                        );
-                                    bool hasHalf =
-                                        masterItem.halfPrice != null &&
-                                        masterItem.halfPrice! > 0;
-                                    provider.addPortionToPending(
-                                      tx.id!,
-                                      item['name']!,
-                                      hasHalf,
-                                      false,
-                                      itemProvider,
-                                    );
-                                  } catch (_) {}
-                                }),
-                              ],
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            TextButton.icon(
+                              onPressed: () async {
+                                rem.status = 'bought';
+                                await reminderProvider.updateReminder(rem);
+                                setSheetState(() {});
+                              },
+                              icon: const Icon(Icons.check_circle_outline, size: 14, color: Colors.green),
+                              label: const Text("MARK BOUGHT", style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.green)),
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                backgroundColor: Colors.green.withValues(alpha: 0.1),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            TextButton.icon(
+                              onPressed: () async {
+                                rem.status = 'skipped';
+                                await reminderProvider.updateReminder(rem);
+                                setSheetState(() {});
+                              },
+                              icon: const Icon(Icons.close_rounded, size: 14, color: Colors.orange),
+                              label: const Text("SKIP", style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.orange)),
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                backgroundColor: Colors.orange.withValues(alpha: 0.1),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            IconButton(
+                              constraints: const BoxConstraints(),
+                              padding: const EdgeInsets.all(4),
+                              onPressed: () async {
+                                await reminderProvider.deleteReminder(rem.id!);
+                                setSheetState(() {});
+                              },
+                              icon: const Icon(Icons.delete_outline, size: 16, color: Colors.red),
                             ),
                           ],
                         ),
-                        if (hasExtras)
-                          Padding(
-                            padding: const EdgeInsets.only(left: 34, top: 4),
-                            child: Text(
-                              '+ Extra: ${exQty > 0 ? '${exQty.toInt()} x ' : ''}${profile.currencySymbol}${exPrice.toInt()}',
-                              style: TextStyle(
-                                color: Colors.blue.shade700,
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
                       ],
                     ),
                   );
                 }),
+                const SizedBox(height: 14),
+              ],
 
-                const Divider(height: 32),
-
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      'SUBTOTAL',
-                      style: TextStyle(
-                        color: profile.secondaryTextColor,
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    Text(
-                      '${profile.currencySymbol}${(tx.amount + discount).toStringAsFixed(0)}',
-                      style: TextStyle(
-                        color: profile.textColor,
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ],
-                ),
-                if (discount > 0)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              // EMPTY STATE
+              if (!hasAnyAlert) ...[
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 24.0),
+                  child: Center(
+                    child: Column(
                       children: [
-                        const Text(
-                          'DISCOUNT',
-                          style: TextStyle(
-                            color: Colors.green,
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
+                        Icon(Icons.notifications_off_outlined, size: 48, color: profile.secondaryTextColor.withValues(alpha: 0.4)),
+                        const SizedBox(height: 12),
                         Text(
-                          '- ${profile.currencySymbol}${discount.toStringAsFixed(0)}',
-                          style: const TextStyle(
-                            color: Colors.green,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                          ),
+                          "No real-time system alerts at the moment",
+                          style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: profile.secondaryTextColor),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          "Delayed pending orders (>15 mins), low stock warnings, and vendor purchase reminders will appear here.",
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: 11, color: profile.secondaryTextColor.withValues(alpha: 0.7)),
                         ),
                       ],
                     ),
                   ),
-                const SizedBox(height: 16),
-                if (Provider.of<StaffAuthProvider>(context, listen: false).hasPermission('can_sale'))
-                  Row(
-                    children: [
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          onPressed: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (c) => EntryScreen(transaction: tx),
-                              ),
-                            );
-                          },
-                          icon: const Icon(
-                            Icons.add_shopping_cart_rounded,
-                            size: 16,
-                          ),
-                          label: const Text(
-                            'ADD MORE',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 11,
-                            ),
-                          ),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.blueGrey.shade100,
-                            foregroundColor: Colors.blueGrey.shade800,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            elevation: 0,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: ElevatedButton(
-                          onPressed: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (c) => EntryScreen(transaction: tx),
-                              ),
-                            );
-                          },
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.orange,
-                            foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            elevation: 0,
-                          ),
-                          child: const Text(
-                            'COMPLETE BILL',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 11,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      IconButton(
-                        onPressed: () =>
-                            provider.softDeleteTransaction(tx.id!, itemProvider),
-                        icon: const Icon(Icons.delete_outline, color: Colors.red),
-                        style: IconButton.styleFrom(
-                          backgroundColor: Colors.red.withValues(alpha: 0.1),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                      ),
-                    ],
-                  )
-                else
-                  const Center(
-                    child: Text(
-                      'Locked: Sale permission required',
-                      style: TextStyle(fontSize: 11, color: Colors.grey, fontStyle: FontStyle.italic),
-                    ),
-                  ),
+                ),
               ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 
-  Widget _qtyEditBtn(IconData icon, VoidCallback onTap) {
-    return InkWell(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.all(4),
-        decoration: BoxDecoration(
-          color: Colors.grey.withValues(alpha: 0.1),
-          shape: BoxShape.circle,
-        ),
-        child: Icon(icon, size: 16),
-      ),
-    );
-  }
-
-  Widget _buildSyncIndicator(SyncProvider sync, ProfileProvider profile) {
-    return InkWell(
-      onTap: () {
-        final lastSync = sync.lastSyncTimestamp;
-        final timeStr = lastSync != null
-            ? DateFormat('hh:mm a').format(lastSync)
-            : 'Never';
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Last synced: $timeStr'),
-            behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 2),
-          ),
-        );
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: profile.cardColor,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: sync.isSyncing
-                ? profile.themeColor
-                : profile.secondaryTextColor.withValues(alpha: 0.1),
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (sync.isSyncing)
-              SizedBox(
-                width: 12,
-                height: 12,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation<Color>(profile.themeColor),
+              const SizedBox(height: 16),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(context),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: profile.themeColor,
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(double.infinity, 48),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 ),
-              )
-            else
-              Icon(
-                Icons.cloud_done_rounded,
-                size: 16,
-                color: Colors.green.shade600,
-              ),
-            const SizedBox(width: 8),
-            Text(
-              sync.isSyncing ? 'Syncing...' : 'Cloud Active',
-              style: TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.bold,
-                color: sync.isSyncing
-                    ? profile.themeColor
-                    : profile.secondaryTextColor,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  bool _isToday(DateTime date) {
-    final now = DateTime.now();
-    return date.year == now.year &&
-        date.month == now.month &&
-        date.day == now.day;
-  }
-
-  Widget _buildPaymentModeRow(TransactionProvider tx, ProfileProvider profile) {
-    double cash = tx.getCashSalesForRange(_selectedDateRange);
-    double upi = tx.getUpiSalesForRange(_selectedDateRange);
-    double credit = tx.getCreditSalesForRange(_selectedDateRange);
-
-    return SizedBox(
-      height: 89,
-      child: Row(
-        children: [
-          _paymentCard(
-            Icons.payments_rounded,
-            'Cash',
-            '${profile.currencySymbol}${cash.toStringAsFixed(0)}',
-            Colors.green,
-            profile,
-          ),
-          const SizedBox(width: 8),
-          _paymentCard(
-            Icons.qr_code_2_rounded,
-            'UPI',
-            '${profile.currencySymbol}${upi.toStringAsFixed(0)}',
-            Colors.blueAccent,
-            profile,
-          ),
-          const SizedBox(width: 8),
-          _paymentCard(
-            Icons.timer_rounded,
-            'Credit',
-            '${profile.currencySymbol}${credit.toStringAsFixed(0)}',
-            Colors.orangeAccent,
-            profile,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _paymentCard(
-    IconData icon,
-    String label,
-    String value,
-    Color color,
-    ProfileProvider profile,
-  ) {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 14),
-        decoration: BoxDecoration(
-          color: profile.cardColor,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: profile.isDarkMode ? Colors.white10 : Colors.grey.shade100,
-          ),
-        ),
-        child: Column(
-          children: [
-            Icon(icon, color: color, size: 16),
-            const SizedBox(height: 8),
-            Text(
-              profile.showAmount ? value : '****',
-              style: TextStyle(
-                fontWeight: FontWeight.w900,
-                fontSize: 15,
-                color: profile.textColor,
-              ),
-            ),
-            Text(
-              label,
-              style: TextStyle(
-                color: profile.secondaryTextColor,
-                fontSize: 10,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildQuickActions(BuildContext context) {
-    final staffAuth = Provider.of<StaffAuthProvider>(context, listen: false);
-    if (!staffAuth.hasPermission('can_sale')) return const SizedBox.shrink();
-
-    return Row(
-      children: [
-        _modernActionButton(
-          context,
-          AppStrings.newSale,
-          Icons.add_shopping_cart_rounded,
-          Colors.green,
-          isLeft: true,
-          () => Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (c) => const EntryScreen(initialType: 'sale'),
-            ),
-          ),
-        ),
-        const SizedBox(width: 16),
-        _modernActionButton(
-          context,
-          'PURCHASE',
-          Icons.shopping_bag_rounded,
-          Colors.orangeAccent.shade700,
-          isLeft: false,
-          () => Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (c) => const EntryScreen(initialType: 'purchase'),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _modernActionButton(
-    BuildContext context,
-    String label,
-    IconData icon,
-    Color color,
-    VoidCallback onTap, {
-    bool isLeft = true,
-  }) {
-    return Expanded(
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(30),
-        child: Container(
-          height: 60,
-          decoration: BoxDecoration(
-            color: color,
-            borderRadius: BorderRadius.circular(30),
-            boxShadow: [
-              BoxShadow(
-                color: color.withValues(alpha: 0.35),
-                blurRadius: 15,
-                offset: const Offset(0, 8),
+                child: const Text("CLOSE", style: TextStyle(fontWeight: FontWeight.bold)),
               ),
             ],
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, color: Colors.white, size: 20),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  label,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w900,
-                    fontSize: 13,
-                    letterSpacing: 0.8,
-                  ),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildModernTransactionTile(
-    BuildContext context,
-    TransactionModel tx,
-    ProfileProvider profile,
-    bool isSelected,
-  ) {
-    final isSale = tx.type == 'sale' || tx.type == 'income';
-    final isSalary = tx.category == 'Salary';
-    final isCredit = tx.paymentMode == 'Credit';
-    final hasBalance = isCredit && (tx.amount - tx.paidAmount) > 0;
-
-    // Check if any item in this transaction is 'readymade'
-    final snapshots = tx.itemSnapshots;
-    final isReadymade = snapshots.any((i) => i.itemType == 'readymade');
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: isSelected
-            ? Colors.red.withValues(alpha: 0.08)
-            : profile.cardColor,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: profile.isDarkMode ? Colors.white10 : Colors.grey.shade100,
-        ),
-      ),
-      child: ListTile(
-        onLongPress: () => _toggleSelection(tx.id!),
-        onTap: () {
-          if (_selectedIds.isNotEmpty) {
-            _toggleSelection(tx.id!);
-          } else {
-            _showTransactionActions(context, tx, profile);
-          }
+          );
         },
-        leading: isSelected
-            ? const Icon(Icons.check_circle, color: Colors.red)
-            : Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color:
-                      (isReadymade
-                              ? Colors.blue
-                              : (isSalary
-                                    ? Colors.purple
-                                    : (isSale ? Colors.green : Colors.red)))
-                          .withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(
-                  isReadymade
-                      ? Icons.swap_horiz_rounded
-                      : (isSalary
-                            ? Icons.badge_rounded
-                            : (isSale
-                                  ? Icons.south_west_rounded
-                                  : Icons.north_east_rounded)),
-                  color: isReadymade
-                      ? Colors.blue
-                      : (isSalary
-                            ? Colors.purple
-                            : (isSale ? Colors.green : Colors.red)),
-                  size: 18,
-                ),
-              ),
-        title: Row(
-          children: [
-            if (isCredit && tx.customerContact.isNotEmpty) ...[
-              const Icon(
-                Icons.person_pin_rounded,
-                size: 16,
-                color: Colors.orange,
-              ),
-              const SizedBox(width: 4),
-              Text(
-                tx.customerContact,
-                style: TextStyle(
-                  fontWeight: FontWeight.w900,
-                  fontSize: 13,
-                  color: profile.themeColor,
-                ),
-              ),
-              Text(
-                ' • ',
-                style: TextStyle(
-                  color: profile.secondaryTextColor.withValues(alpha: 0.5),
-                ),
-              ),
-            ],
-            Expanded(
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      _getSmartItemTitle(tx),
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13,
-                        color: profile.textColor,
-                      ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  if (isReadymade) ...[
-                    const SizedBox(width: 4),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 1,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.blue.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: const Text(
-                        'R',
-                        style: TextStyle(
-                          color: Colors.blue,
-                          fontSize: 7,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            if (isCredit)
-              Container(
-                margin: const EdgeInsets.only(left: 4),
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: hasBalance
-                      ? Colors.red.withValues(alpha: 0.1)
-                      : Colors.green.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  hasBalance ? 'DUE' : 'PAID',
-                  style: TextStyle(
-                    color: hasBalance ? Colors.red : Colors.green,
-                    fontSize: 8,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-          ],
-        ),
-        subtitle: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '${DateFormat('hh:mm a').format(tx.date)} • ${tx.paymentMode}${tx.customerContact.isNotEmpty ? ' • ${tx.customerContact}' : ''}',
-              style: const TextStyle(fontSize: 10),
-            ),
-            if (isCredit && hasBalance)
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Text(
-                  'Bal: ${profile.currencySymbol}${(tx.amount - tx.paidAmount).toStringAsFixed(0)}',
-                  style: const TextStyle(
-                    fontSize: 10,
-                    color: Colors.red,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-          ],
-        ),
-        trailing: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Text(
-              '${(isSale) ? "+" : "-"}${profile.currencySymbol}${profile.showAmount ? tx.amount.toStringAsFixed(0) : "****"}',
-              style: TextStyle(
-                fontWeight: FontWeight.w900,
-                fontSize: 15,
-                color: isReadymade
-                    ? Colors.blue
-                    : (isSale ? Colors.green : Colors.red),
-              ),
-            ),
-            if (isCredit)
-              Text(
-                'Rec: ${profile.currencySymbol}${tx.paidAmount.toStringAsFixed(0)}',
-                style: TextStyle(
-                  fontSize: 9,
-                  color: profile.secondaryTextColor,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _showTransactionActions(
-    BuildContext context,
-    TransactionModel tx,
-    ProfileProvider profile,
-  ) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) => TransactionDetailSheet(tx: tx),
-    );
-  }
-
-  Widget _filterChip(String label, int count) {
-    final profile = Provider.of<ProfileProvider>(context, listen: false);
-    bool isSelected = _activeFilter == label;
-    Color color;
-    if (label == 'Pending') {
-      color = Colors.orange;
-    } else if (label == 'Purchase') {
-      color = Colors.orangeAccent.shade700;
-    } else if (label == 'Salary') {
-      color = Colors.purple;
-    } else {
-      color = profile.themeColor;
-    }
-
-    return GestureDetector(
-      onTap: () {
-        setState(() {
-          _activeFilter = label;
-          _selectedIds.clear();
-          _selectedDateRange = null;
-        });
-      },
-      onLongPress: (label == 'Completed' || label == 'Purchase')
-          ? () => _selectDateRange(context)
-          : null,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: isSelected ? color : color.withValues(alpha: 0.05),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: isSelected ? color : color.withValues(alpha: 0.2),
-          ),
-        ),
-        child: Row(
-          children: [
-            Text(
-              label,
-              style: TextStyle(
-                color: isSelected ? Colors.white : color,
-                fontWeight: FontWeight.w900,
-                fontSize: 10,
-              ),
-            ),
-            if (count > 0) ...[
-              const SizedBox(width: 4),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                decoration: BoxDecoration(
-                  color: isSelected
-                      ? Colors.white24
-                      : color.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(
-                  '$count',
-                  style: TextStyle(
-                    color: isSelected ? Colors.white : color,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 9,
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildReminderBanner(
-    BuildContext context,
-    PurchaseReminderProvider provider,
-    ProfileProvider profile,
-  ) {
-    final pendingCount = provider.reminders
-        .where((r) => r.status == 'pending')
-        .length;
-    return GestureDetector(
-      onTap: () => Navigator.push(
-        context,
-        MaterialPageRoute(builder: (c) => const PurchaseReminderScreen()),
-      ),
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: profile.themeColor.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: profile.themeColor.withValues(alpha: 0.2)),
-        ),
-        child: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: profile.themeColor,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: const Icon(
-                Icons.playlist_add_check_rounded,
-                color: Colors.white,
-                size: 20,
-              ),
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '$pendingCount Items to Buy',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w900,
-                      fontSize: 16,
-                      color: profile.themeColor,
-                    ),
-                  ),
-                  Text(
-                    'View your purchase checklist',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: profile.secondaryTextColor,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Icon(
-              Icons.arrow_forward_ios_rounded,
-              size: 16,
-              color: profile.themeColor,
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -1680,9 +1903,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
     BuildContext context,
     TransactionProvider tx,
     ProfileProvider profile,
+    List<TransactionModel> allMasterTxs,
   ) {
     return GestureDetector(
-      onTap: () => _showPendingOrdersSheet(context, tx, profile),
+      onTap: () => _showPendingOrdersSheet(context, tx, profile, allMasterTxs),
       child: Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
@@ -1733,5 +1957,305 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ),
       ),
     );
+  }
+
+  Widget _buildPaymentMethodPill({
+    required IconData icon,
+    required String label,
+    required String amount,
+  }) {
+    return Row(
+      children: [
+        Icon(icon, color: Colors.white70, size: 14),
+        const SizedBox(width: 4),
+        Text(
+          '$label: ',
+          style: const TextStyle(fontSize: 11, color: Colors.white70),
+        ),
+        Text(
+          amount,
+          style: const TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.bold,
+            color: Colors.white,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _filterChip(String label, int count) {
+    final profileProvider = Provider.of<ProfileProvider>(context, listen: false);
+    final isSelected = _activeFilter == label;
+    final themeColor = profileProvider.themeColor;
+
+    return ChoiceChip(
+      label: Text('$label ($count)'),
+      selected: isSelected,
+      selectedColor: themeColor,
+      backgroundColor: profileProvider.cardColor,
+      labelStyle: TextStyle(
+        color: isSelected ? Colors.white : profileProvider.textColor,
+        fontSize: 12,
+        fontWeight: FontWeight.bold,
+      ),
+      onSelected: (val) {
+        if (val) setState(() => _activeFilter = label);
+      },
+    );
+  }
+
+  Widget _buildTransactionCard(
+    BuildContext context,
+    TransactionModel tx,
+    bool isSelected,
+    ProfileProvider profile,
+    TransactionProvider txProvider,
+    ItemProvider itemProvider,
+    List<TransactionModel> allMasterTxs,
+  ) {
+    final isIncome = tx.type == 'sale' || tx.type == 'income';
+    final isPending = tx.status == 'pending';
+    final formattedBillNum = getFormattedBillNumber(tx, allMasterTxs);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      decoration: BoxDecoration(
+        color: isSelected ? profile.themeColor.withValues(alpha: 0.15) : profile.cardColor,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: isSelected
+              ? profile.themeColor
+              : (profile.isDarkMode ? Colors.white10 : Colors.grey.shade200),
+        ),
+      ),
+      child: ListTile(
+        onLongPress: () {
+          setState(() {
+            if (isSelected) {
+              _selectedIds.remove(tx.id);
+            } else {
+              _selectedIds.add(tx.id!);
+            }
+          });
+        },
+        onTap: () {
+          if (_selectedIds.isNotEmpty) {
+            setState(() {
+              if (isSelected) {
+                _selectedIds.remove(tx.id);
+              } else {
+                _selectedIds.add(tx.id!);
+              }
+            });
+          } else {
+            _showTransactionDetailSheet(context, tx);
+          }
+        },
+        leading: CircleAvatar(
+          backgroundColor: (isIncome ? Colors.green : Colors.red).withValues(alpha: 0.12),
+          child: Icon(
+            isIncome ? Icons.arrow_downward_rounded : Icons.arrow_upward_rounded,
+            color: isIncome ? Colors.green : Colors.red,
+            size: 20,
+          ),
+        ),
+        title: Text(
+          '#$formattedBillNum • ${tx.category.isNotEmpty ? tx.category : (isIncome ? 'Sale' : 'Purchase')}',
+          style: TextStyle(fontWeight: FontWeight.bold, color: profile.textColor),
+        ),
+        subtitle: Text(
+          DateFormat('hh:mm a').format(tx.date),
+          style: TextStyle(fontSize: 11, color: profile.secondaryTextColor),
+        ),
+        trailing: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Text(
+              '${isIncome ? "+" : "-"} ₹${tx.amount.toStringAsFixed(0)}',
+              style: TextStyle(
+                fontWeight: FontWeight.w900,
+                fontSize: 15,
+                color: isIncome ? Colors.green : Colors.red,
+              ),
+            ),
+            if (isPending)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.orange.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: const Text('Pending', style: TextStyle(fontSize: 9, color: Colors.orange, fontWeight: FontWeight.bold)),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showTransactionDetailSheet(
+    BuildContext context,
+    TransactionModel tx,
+  ) {
+    final profile = Provider.of<ProfileProvider>(context, listen: false);
+
+    AppBottomSheet.show(
+      context: context,
+      profile: profile,
+      title: 'Order Details #${tx.id}',
+      child: TransactionDetailSheet(
+        tx: tx,
+      ),
+    );
+  }
+
+  Widget _buildCloudSyncIconButton(SyncProvider sync, ProfileProvider profile) {
+    return InkWell(
+      onTap: () {
+        final lastSync = sync.lastSyncTimestamp;
+        final timeStr = lastSync != null ? DateFormat('hh:mm a').format(lastSync) : 'Never';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Cloud Sync Active • Last synced: $timeStr'),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      },
+      borderRadius: BorderRadius.circular(20),
+      child: Container(
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: profile.cardColor,
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: sync.isSyncing ? profile.themeColor : profile.secondaryTextColor.withValues(alpha: 0.15),
+          ),
+        ),
+        child: sync.isSyncing
+            ? SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  valueColor: AlwaysStoppedAnimation<Color>(profile.themeColor),
+                ),
+              )
+            : Icon(
+                Icons.cloud_done_rounded,
+                size: 18,
+                color: Colors.green.shade600,
+              ),
+      ),
+    );
+  }
+
+  bool _isToday(DateTime date) {
+    final now = DateTime.now();
+    return date.year == now.year && date.month == now.month && date.day == now.day;
+  }
+}
+
+// Custom Painter for Dynamic Smooth Bezier Curve Sales Trend & Peak Hours Chart
+class _SalesTrendChartPainter extends CustomPainter {
+  final List<double> values; // [lunch, afternoon, evening, night]
+  final Color themeColor;
+  final bool isDarkMode;
+
+  _SalesTrendChartPainter({
+    required this.values,
+    required this.themeColor,
+    required this.isDarkMode,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double maxVal = values.fold(1.0, (max, v) => math.max(max, v));
+
+    final double y0 = size.height - ((values[0] / maxVal) * (size.height * 0.65) + (size.height * 0.15));
+    final double y1 = size.height - ((values[1] / maxVal) * (size.height * 0.65) + (size.height * 0.15));
+    final double y2 = size.height - ((values[2] / maxVal) * (size.height * 0.65) + (size.height * 0.15));
+    final double y3 = size.height - ((values[3] / maxVal) * (size.height * 0.65) + (size.height * 0.15));
+
+    final p0 = Offset(0, y0);
+    final p1 = Offset(size.width * 0.33, y1);
+    final p2 = Offset(size.width * 0.66, y2);
+    final p3 = Offset(size.width, y3);
+
+    final path = Path();
+    final fillPath = Path();
+
+    path.moveTo(p0.dx, p0.dy);
+    path.cubicTo(
+      size.width * 0.15, y0,
+      size.width * 0.22, y1,
+      p1.dx, p1.dy,
+    );
+    path.cubicTo(
+      size.width * 0.48, y1,
+      size.width * 0.55, y2,
+      p2.dx, p2.dy,
+    );
+    path.cubicTo(
+      size.width * 0.78, y2,
+      size.width * 0.88, y3,
+      p3.dx, p3.dy,
+    );
+
+    fillPath.addPath(path, Offset.zero);
+    fillPath.lineTo(size.width, size.height);
+    fillPath.lineTo(0, size.height);
+    fillPath.close();
+
+    // Fill Gradient
+    final fillPaint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          themeColor.withValues(alpha: 0.35),
+          themeColor.withValues(alpha: 0.02),
+        ],
+      ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
+
+    canvas.drawPath(fillPath, fillPaint);
+
+    // Line Paint
+    final linePaint = Paint()
+      ..color = themeColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.0
+      ..strokeCap = StrokeCap.round;
+
+    canvas.drawPath(path, linePaint);
+
+    // Peak Dot Highlight
+    int peakIndex = 0;
+    double highest = values[0];
+    for (int i = 1; i < values.length; i++) {
+      if (values[i] > highest) {
+        highest = values[i];
+        peakIndex = i;
+      }
+    }
+
+    final peakOffset = [p0, p1, p2, p3][peakIndex];
+
+    final dotOuterPaint = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.fill;
+    final dotPaint = Paint()
+      ..color = themeColor
+      ..style = PaintingStyle.fill;
+
+    canvas.drawCircle(peakOffset, 6.0, dotOuterPaint);
+    canvas.drawCircle(peakOffset, 4.0, dotPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _SalesTrendChartPainter oldDelegate) {
+    return oldDelegate.values != values || oldDelegate.themeColor != themeColor;
   }
 }

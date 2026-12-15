@@ -331,9 +331,9 @@ class _LoginScreenState extends State<LoginScreen>
           ListTile(
             leading: const Icon(Icons.support_agent_rounded, color: Colors.green),
             title: const Text("WhatsApp & Call"),
-            subtitle: const Text("+91 Support Line"),
+            subtitle: const Text("+91 9992256959"),
             onTap: () async {
-              final uri = Uri.parse("https://wa.me/919999999999");
+              final uri = Uri.parse("https://wa.me/917988039453");
               if (await canLaunchUrl(uri)) await launchUrl(uri);
             },
           ),
@@ -394,28 +394,7 @@ class _LoginScreenState extends State<LoginScreen>
             ),
           ),
 
-          // 3. STACK LAYER 3: Food Cart Hero Image (In Stack Background at top)
-          Positioned(
-            top: 25,
-            left: 0,
-            right: 0,
-            child: Center(
-              child: SizedBox(
-                height: 130,
-                child: Image.asset(
-                  'assets/app_image/foodcart.png',
-                  fit: BoxFit.contain,
-                  errorBuilder: (context, error, stackTrace) => Icon(
-                    Icons.storefront_rounded,
-                    size: 70,
-                    color: themeColor,
-                  ),
-                ),
-              ),
-            ),
-          ),
-
-          // 4. STACK LAYER 4: Main Adaptive Layout (Shrinks to fit screen by default, scrollable when keypad opens)
+          // 3. STACK LAYER 3: Main Adaptive Layout (Shrinks to fit screen by default, scrollable when keypad opens)
           SafeArea(
             child: LayoutBuilder(
               builder: (context, constraints) {
@@ -435,8 +414,22 @@ class _LoginScreenState extends State<LoginScreen>
                     child: IntrinsicHeight(
                       child: Column(
                         children: [
-                          // Space for Food Cart Image in Layer 3
-                          SizedBox(height: isSmallScreen ? 120 : 145),
+                          const SizedBox(height: 8),
+
+                          // Food Cart Hero Image (Inside SafeArea, perfectly centered above title)
+                          SizedBox(
+                            height: isSmallScreen ? 90 : 115,
+                            child: Image.asset(
+                              'assets/app_image/foodcart.png',
+                              fit: BoxFit.contain,
+                              errorBuilder: (context, error, stackTrace) => Icon(
+                                Icons.storefront_rounded,
+                                size: 65,
+                                color: themeColor,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
 
                           // Transparent Header Texts
                           Text(

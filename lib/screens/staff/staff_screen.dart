@@ -2019,40 +2019,182 @@ class _StaffScreenState extends State<StaffScreen> {
     AppBottomSheet.show(
       context: context,
       profile: profile,
-      title: "Record Advance for ${staff.name}",
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TextField(
-            controller: amountController,
-            keyboardType: TextInputType.number,
-            style: TextStyle(color: profile.textColor),
-            decoration: InputDecoration(
-              labelText: "Advance Amount (₹)",
-              prefixIcon: const Icon(Icons.payments_outlined),
-              filled: true,
-              fillColor: profile.cardColor,
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+      title: "Record & View Advance for ${staff.name}",
+      child: StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          return SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // RECORD NEW ADVANCE FORM
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: profile.themeColor.withValues(alpha: 0.06),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: profile.themeColor.withValues(alpha: 0.15),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            "RECORD NEW ADVANCE",
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              color: profile.secondaryTextColor,
+                              letterSpacing: 1,
+                            ),
+                          ),
+                          Text(
+                            "Current Advance: ₹${staff.advance.toStringAsFixed(0)}",
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              color: profile.themeColor,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: amountController,
+                        keyboardType: TextInputType.number,
+                        style: TextStyle(color: profile.textColor),
+                        decoration: InputDecoration(
+                          labelText: "Advance Amount (₹)",
+                          floatingLabelBehavior: FloatingLabelBehavior.auto,
+                          prefixIcon: Icon(Icons.payments_outlined, color: profile.themeColor),
+                          filled: true,
+                          fillColor: profile.cardColor,
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      ElevatedButton(
+                        onPressed: () async {
+                          final amount = double.tryParse(amountController.text) ?? 0.0;
+                          if (amount > 0) {
+                            await staffProvider.addAdvance(staff.id!, amount);
+                            amountController.clear();
+                            setSheetState(() {});
+                          }
+                        },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: profile.themeColor,
+                          foregroundColor: Colors.white,
+                          minimumSize: const Size(double.infinity, 44),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        child: const Text("ADD ADVANCE PAYMENT", style: TextStyle(fontWeight: FontWeight.bold)),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 20),
+
+                // ADVANCE SALARY TAKEN HISTORY LIST
+                Text(
+                  "ADVANCE SALARY TAKEN HISTORY",
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                    color: profile.secondaryTextColor,
+                    letterSpacing: 1,
+                  ),
+                ),
+                const SizedBox(height: 8),
+
+                FutureBuilder<List<StaffAdvanceModel>>(
+                  future: staffProvider.getStaffAdvances(staff.id!),
+                  builder: (context, snapshot) {
+                    if (snapshot.connectionState == ConnectionState.waiting) {
+                      return const Center(child: Padding(padding: EdgeInsets.all(16.0), child: CircularProgressIndicator()));
+                    }
+
+                    final advances = snapshot.data ?? [];
+                    if (advances.isEmpty) {
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 20),
+                        child: Center(
+                          child: Text(
+                            "No advance salary history recorded for ${staff.name}",
+                            style: TextStyle(color: profile.secondaryTextColor, fontSize: 12),
+                          ),
+                        ),
+                      );
+                    }
+
+                    return ListView.separated(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      itemCount: advances.length,
+                      separatorBuilder: (_, __) => const Divider(height: 1),
+                      itemBuilder: (context, index) {
+                        final adv = advances[index];
+                        final isSettled = adv.status.toLowerCase() == 'settled';
+                        final formattedDate = DateFormat('MMM dd, yyyy • hh:mm a').format(adv.date);
+
+                        return ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          leading: CircleAvatar(
+                            radius: 16,
+                            backgroundColor: isSettled ? Colors.grey.withValues(alpha: 0.1) : Colors.orange.withValues(alpha: 0.1),
+                            child: Icon(
+                              Icons.account_balance_wallet_outlined,
+                              size: 18,
+                              color: isSettled ? Colors.grey : Colors.orange,
+                            ),
+                          ),
+                          title: Text(
+                            "Advance Payment: ₹${adv.amount.toStringAsFixed(0)}",
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                              color: profile.textColor,
+                            ),
+                          ),
+                          subtitle: Text(
+                            "$formattedDate • Status: ${adv.status.toUpperCase()}",
+                            style: TextStyle(fontSize: 11, color: profile.secondaryTextColor),
+                          ),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
+                            onPressed: () async {
+                              if (adv.id != null) {
+                                await staffProvider.deleteAdvance(adv.id!);
+                                setSheetState(() {});
+                              }
+                            },
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
+                const SizedBox(height: 16),
+
+                ElevatedButton(
+                  onPressed: () => Navigator.pop(context),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.grey.shade300,
+                    foregroundColor: Colors.black87,
+                    minimumSize: const Size(double.infinity, 44),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  child: const Text("CLOSE", style: TextStyle(fontWeight: FontWeight.bold)),
+                ),
+              ],
             ),
-          ),
-          const SizedBox(height: 24),
-          ElevatedButton(
-            onPressed: () async {
-              final amount = double.tryParse(amountController.text) ?? 0.0;
-              if (amount > 0) {
-                await staffProvider.addAdvance(staff.id!, amount);
-                if (context.mounted) Navigator.pop(context);
-              }
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: profile.themeColor,
-              foregroundColor: Colors.white,
-              minimumSize: const Size(double.infinity, 50),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            ),
-            child: const Text("ADD ADVANCE", style: TextStyle(fontWeight: FontWeight.bold)),
-          ),
-        ],
+          );
+        },
       ),
     );
   }

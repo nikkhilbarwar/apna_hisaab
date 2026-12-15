@@ -7,7 +7,6 @@ import 'package:apna_hisaab/providers/profile_provider.dart';
 import 'package:apna_hisaab/services/license_service.dart';
 import 'package:apna_hisaab/services/auth_service.dart';
 import 'package:apna_hisaab/providers/transaction_provider.dart';
-import 'package:apna_hisaab/core/app_root.dart';
 import 'package:apna_hisaab/screens/auth/login_screen.dart';
 import 'package:apna_hisaab/core/widgets/app_bottom_sheet.dart';
 

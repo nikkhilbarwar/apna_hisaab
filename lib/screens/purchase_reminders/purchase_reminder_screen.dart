@@ -67,25 +67,18 @@ class PurchaseReminderScreenState extends State<PurchaseReminderScreen> with Sin
   @override
   Widget build(BuildContext context) {
     final profile = Provider.of<ProfileProvider>(context);
+    final reminderProvider = Provider.of<PurchaseReminderProvider>(context);
     final themeColor = profile.themeColor;
     final bool isSelectionMode = _selectedIds.isNotEmpty;
+
+    final activeReminders = reminderProvider.getFilteredReminders(_tabs[_tabController.index]);
+    final activeIds = activeReminders.map((r) => r.id!).whereType<int>().toSet();
+    final areAllActiveSelected = activeIds.isNotEmpty && activeIds.every((id) => _selectedIds.contains(id));
 
     return Scaffold(
       backgroundColor: profile.scaffoldColor,
       appBar: AppBar(
-        leading: isSelectionMode 
-          ? IconButton(icon: const Icon(Icons.close, color: Colors.white), onPressed: () => setState(() => _selectedIds.clear()))
-          : null,
-        title: isSelectionMode 
-          ? Text('${_selectedIds.length} SELECTED', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16, color: Colors.white))
-          : const Text('PURCHASE LIST', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16, letterSpacing: 1, color: Colors.white)),
-        actions: [
-          if (isSelectionMode)
-            IconButton(
-              icon: const Icon(Icons.delete_sweep_rounded, color: Colors.white),
-              onPressed: () => _showBulkDeleteConfirm(context),
-            ),
-        ],
+        title: const Text('PURCHASE LIST', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16, letterSpacing: 1, color: Colors.white)),
         flexibleSpace: Container(
           decoration: BoxDecoration(
             gradient: LinearGradient(colors: [themeColor.withValues(alpha: 0.8), themeColor]),
@@ -101,13 +94,96 @@ class PurchaseReminderScreenState extends State<PurchaseReminderScreen> with Sin
           tabs: _tabs.map((t) => Tab(text: t.toUpperCase())).toList(),
         ),
       ),
-      body: TabBarView(
-        controller: _tabController,
-        children: _tabs.map((t) => _ReminderList(
-          filter: t,
-          selectedIds: _selectedIds,
-          onToggle: _toggleSelection,
-        )).toList(),
+      body: Column(
+        children: [
+          // Pinned Selection Banner
+          if (isSelectionMode)
+            SafeArea(
+              bottom: false,
+              child: Container(
+                margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.red.shade700,
+                  borderRadius: BorderRadius.circular(16),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.red.withValues(alpha: 0.3),
+                      blurRadius: 10,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.close, color: Colors.white),
+                          onPressed: () => setState(() => _selectedIds.clear()),
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          '${_selectedIds.length} SELECTED',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w900,
+                            fontSize: 15,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                    Row(
+                      children: [
+                        // Select All / Deselect All Button
+                        TextButton.icon(
+                          onPressed: () {
+                            setState(() {
+                              if (areAllActiveSelected) {
+                                _selectedIds.clear();
+                              } else {
+                                _selectedIds.addAll(activeIds);
+                              }
+                            });
+                          },
+                          icon: const Icon(Icons.select_all_rounded, color: Colors.white, size: 16),
+                          label: Text(
+                            areAllActiveSelected ? 'DESELECT ALL' : 'SELECT ALL',
+                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 11),
+                          ),
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            backgroundColor: Colors.white.withValues(alpha: 0.2),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+
+                        IconButton(
+                          icon: const Icon(Icons.delete_sweep_rounded, size: 24, color: Colors.white),
+                          onPressed: () => _showBulkDeleteConfirm(context),
+                          tooltip: 'Delete Selected',
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+          // Main TabBarView List
+          Expanded(
+            child: TabBarView(
+              controller: _tabController,
+              children: _tabs.map((t) => _ReminderList(
+                filter: t,
+                selectedIds: _selectedIds,
+                onToggle: _toggleSelection,
+              )).toList(),
+            ),
+          ),
+        ],
       ),
       floatingActionButton: isSelectionMode ? null : FloatingActionButton.extended(
         onPressed: () => showReminderDialog(context),
