@@ -591,7 +591,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               const SizedBox(width: 2),
                             ],
 
-                            // User Profile Avatar (Tapping opens ProfileScreen!)
+                            // User Profile Avatar (Dynamic Photo / Google Avatar / Initials)
                             InkWell(
                               onTap: () {
                                 Navigator.push(
@@ -611,7 +611,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                     width: 1.5,
                                   ),
                                 ),
-                                child: Icon(Icons.person, color: themeColor, size: 20),
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(17),
+                                  child: _buildDynamicUserAvatar(profileProvider, Provider.of<StaffAuthProvider>(context, listen: false)),
+                                ),
                               ),
                             ),
                           ],
@@ -2107,6 +2110,50 @@ class _DashboardScreenState extends State<DashboardScreen> {
       title: 'Order Details #${tx.id}',
       child: TransactionDetailSheet(
         tx: tx,
+      ),
+    );
+  }
+
+  Widget _buildDynamicUserAvatar(ProfileProvider profile, StaffAuthProvider staffAuth) {
+    // 1. Staff Member Photo if Staff is logged in
+    if (staffAuth.isStaffLoggedIn &&
+        staffAuth.currentStaff?.imagePath != null &&
+        File(staffAuth.currentStaff!.imagePath!).existsSync()) {
+      return Image.file(File(staffAuth.currentStaff!.imagePath!), fit: BoxFit.cover);
+    }
+
+    // 2. Store Owner / Business Custom Photo
+    if (profile.logoPath.isNotEmpty && File(profile.logoPath).existsSync()) {
+      return Image.file(File(profile.logoPath), fit: BoxFit.cover);
+    }
+
+    // 3. Default Initials Circle Avatar
+    final name = profile.ownerName.isNotEmpty ? profile.ownerName : profile.businessName;
+    return _buildInitialsAvatar(profile, name);
+  }
+
+  Widget _buildInitialsAvatar(ProfileProvider profile, String name) {
+    String initials = "AH";
+    if (name.isNotEmpty) {
+      final parts = name.trim().split(' ');
+      if (parts.length >= 2 && parts[0].isNotEmpty && parts[1].isNotEmpty) {
+        initials = '${parts[0][0]}${parts[1][0]}'.toUpperCase();
+      } else if (parts.isNotEmpty && parts[0].isNotEmpty) {
+        initials = name.substring(0, math.min(2, name.length)).toUpperCase();
+      }
+    }
+
+    return Container(
+      color: profile.themeColor.withValues(alpha: 0.2),
+      child: Center(
+        child: Text(
+          initials,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w900,
+            color: profile.themeColor,
+          ),
+        ),
       ),
     );
   }

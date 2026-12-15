@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:google_sign_in_all_platforms_desktop/google_sign_in_all_platforms_desktop.dart';
@@ -14,7 +15,10 @@ class AuthService {
   AuthService._internal();
 
   final FirebaseAuth _auth = FirebaseAuth.instance;
-  final GoogleSignIn _googleSignIn = GoogleSignIn();
+  final GoogleSignIn _googleSignIn = GoogleSignIn(
+    serverClientId: '654285631870-k04ef18g3g8536olbtpeh3ce51cjfvh3.apps.googleusercontent.com',
+    scopes: ['email', 'profile', 'openid'],
+  );
 
   User? get currentUser => _auth.currentUser;
   Stream<User?> get authStateChanges => _auth.authStateChanges();
@@ -88,6 +92,18 @@ class AuthService {
       final UserCredential userCredential = await _auth.signInWithCredential(credential);
       await userCredential.user?.reload();
       return userCredential;
+    } on PlatformException catch (e) {
+      debugPrint("❌ GOOGLE SIGN IN PLATFORM EXCEPTION: ${e.code} - ${e.message}");
+      try {
+        await _googleSignIn.signOut();
+      } catch (_) {}
+
+      if (e.code == 'sign_in_failed' || (e.message != null && e.message!.contains('10'))) {
+        throw 'Google Sign-In Error (10): SHA-1 fingerprint is required in Firebase Console for package com.griller.zone.';
+      } else if (e.code == 'sign_in_canceled') {
+        return null;
+      }
+      rethrow;
     } catch (e) {
       debugPrint("❌ GOOGLE LOGIN CRITICAL ERROR: $e");
       try {
