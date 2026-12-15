@@ -107,15 +107,15 @@ class PurchaseReminderProvider with ChangeNotifier {
 
     switch (filter) {
       case 'Today':
-        return _reminders.where((r) => r.status == 'pending' && 
+        return _reminders.where((r) => r.isDeleted == 0 && r.status == 'pending' && 
           r.dueDate.isAfter(today.subtract(const Duration(seconds: 1))) && 
           r.dueDate.isBefore(tomorrow)).toList();
       case 'Upcoming':
-        return _reminders.where((r) => r.status == 'pending' && r.dueDate.isAfter(tomorrow)).toList();
+        return _reminders.where((r) => r.isDeleted == 0 && r.status == 'pending' && r.dueDate.isAfter(tomorrow)).toList();
       case 'Overdue':
-        return _reminders.where((r) => r.status == 'pending' && r.dueDate.isBefore(today)).toList();
+        return _reminders.where((r) => r.isDeleted == 0 && r.status == 'pending' && r.dueDate.isBefore(today)).toList();
       case 'Completed':
-        return _reminders.where((r) => r.status != 'pending').toList();
+        return _reminders.where((r) => r.isDeleted == 0 && r.status != 'pending').toList();
       default:
         return _reminders;
     }

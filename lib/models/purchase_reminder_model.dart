@@ -54,6 +54,17 @@ class PurchaseReminderModel {
   }
 
   factory PurchaseReminderModel.fromMap(Map<String, dynamic> map) {
+    int parseIsDeleted(dynamic value) {
+      if (value == null) return 0;
+      if (value is bool) return value ? 1 : 0;
+      if (value is num) return value.toInt() > 0 ? 1 : 0;
+      if (value is String) {
+        final lower = value.trim().toLowerCase();
+        return (lower == 'true' || lower == '1' || lower == 'yes') ? 1 : 0;
+      }
+      return 0;
+    }
+
     return PurchaseReminderModel(
       id: (map['id'] as num?)?.toInt(),
       itemId: (map['item_id'] as num?)?.toInt(),
@@ -66,7 +77,7 @@ class PurchaseReminderModel {
       dueDate: map['due_date'] != null ? (DateTime.tryParse(map['due_date'].toString()) ?? DateTime.now()) : DateTime.now(),
       status: map['status']?.toString() ?? 'pending',
       isSynced: (map['is_synced'] as num? ?? 0).toInt(),
-      isDeleted: (map['is_deleted'] as num? ?? 0).toInt(),
+      isDeleted: parseIsDeleted(map['is_deleted']),
       deletedAt: map['deleted_at'] != null ? DateTime.tryParse(map['deleted_at'].toString()) : null,
       updatedAt: map['updated_at'] != null ? DateTime.tryParse(map['updated_at'].toString()) : null,
       licenseId: map['license_id']?.toString(),

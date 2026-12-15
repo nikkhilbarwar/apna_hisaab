@@ -405,6 +405,17 @@ class TransactionModel {
       return double.tryParse(value.toString()) ?? defaultValue;
     }
 
+    int parseIsDeleted(dynamic value) {
+      if (value == null) return 0;
+      if (value is bool) return value ? 1 : 0;
+      if (value is num) return value.toInt() > 0 ? 1 : 0;
+      if (value is String) {
+        final lower = value.trim().toLowerCase();
+        return (lower == 'true' || lower == '1' || lower == 'yes') ? 1 : 0;
+      }
+      return 0;
+    }
+
     final int? id = parseInt(map['id']);
     final String txUuid = map['transaction_uuid']?.toString() ??
         (id != null ? "tx_legacy_${id}_${parsedDate.millisecondsSinceEpoch}" : "TX_${DateTime.now().microsecondsSinceEpoch}");
@@ -427,7 +438,7 @@ class TransactionModel {
       isSynced: parseInt(map['is_synced'] ?? 0) ?? 0,
       cashAmount: parseDouble(map['cash_amount'], 0.0),
       upiAmount: parseDouble(map['upi_amount'], 0.0),
-      isDeleted: parseInt(map['is_deleted'] ?? 0) ?? 0,
+      isDeleted: parseIsDeleted(map['is_deleted']),
       deletedAt: map['deleted_at'] != null
           ? DateTime.tryParse(map['deleted_at'].toString())
           : null,
