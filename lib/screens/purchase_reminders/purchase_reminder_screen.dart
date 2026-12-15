@@ -6,6 +6,7 @@ import 'package:apna_hisaab/models/purchase_reminder_model.dart';
 import 'package:apna_hisaab/providers/purchase_reminder_provider.dart';
 import 'package:apna_hisaab/providers/profile_provider.dart';
 import 'package:apna_hisaab/providers/category_provider.dart';
+import 'package:apna_hisaab/providers/item_provider.dart';
 import 'package:apna_hisaab/utils/report_helper.dart';
 import 'package:apna_hisaab/screens/daily_entry/entry_screen.dart';
 
@@ -197,12 +198,23 @@ class PurchaseReminderScreenState extends State<PurchaseReminderScreen> with Sin
   void showReminderDialog(BuildContext context, {PurchaseReminderModel? editReminder}) {
     final profile = Provider.of<ProfileProvider>(context, listen: false);
     final catProvider = Provider.of<CategoryProvider>(context, listen: false);
-    
-    final nameController = TextEditingController(text: editReminder?.itemName);
-    final qtyController = TextEditingController(text: editReminder?.quantity.toString());
-    final noteController = TextEditingController(text: editReminder?.note);
-    
-    String selectedCategory = editReminder?.category ?? (catProvider.categories.isNotEmpty ? catProvider.categories.first.name : 'General');
+    final itemProvider = Provider.of<ItemProvider>(context, listen: false);
+
+    // Filter purchase & readymade categories
+    final purchaseCategories = catProvider.categories.where((c) {
+      final t = c.type.toLowerCase();
+      return t == 'purchase' || t == 'readymade';
+    }).toList();
+
+    String selectedCategory = editReminder?.category ??
+        (purchaseCategories.isNotEmpty
+            ? purchaseCategories.first.name
+            : (catProvider.categories.isNotEmpty ? catProvider.categories.first.name : 'General'));
+
+    final nameController = TextEditingController(text: editReminder?.itemName ?? '');
+    final qtyController = TextEditingController(text: editReminder?.quantity.toString() ?? '1');
+    final noteController = TextEditingController(text: editReminder?.note ?? '');
+
     String priority = editReminder?.priority ?? 'Medium';
     DateTime selectedDate = editReminder?.dueDate ?? DateTime.now();
     TimeOfDay selectedTime = TimeOfDay.fromDateTime(editReminder?.dueDate ?? DateTime.now());
@@ -212,91 +224,207 @@ class PurchaseReminderScreenState extends State<PurchaseReminderScreen> with Sin
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(
-        builder: (context, setSheetState) => Container(
-          decoration: BoxDecoration(color: profile.cardColor, borderRadius: const BorderRadius.vertical(top: Radius.circular(32))),
-          padding: EdgeInsets.fromLTRB(24, 24, 24, MediaQuery.of(context).viewInsets.bottom + 24),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(child: Container(width: 40, height: 4, decoration: BoxDecoration(color: profile.secondaryTextColor.withValues(alpha: 0.2), borderRadius: BorderRadius.circular(2)))),
-                const SizedBox(height: 24),
-                Text(editReminder == null ? 'Plan New Purchase' : 'Edit Planned Purchase', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: profile.textColor)),
-                const SizedBox(height: 24),
-                
-                TextField(
-                  controller: nameController,
-                  decoration: const InputDecoration(labelText: 'Item Name', prefixIcon: Icon(Icons.shopping_basket_outlined)),
-                  style: TextStyle(color: profile.textColor, fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 16),
-                
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: qtyController,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(labelText: 'Qty Required'),
-                        style: TextStyle(color: profile.textColor, fontWeight: FontWeight.bold),
+        builder: (context, setSheetState) {
+          // Get purchase items for current selected category
+          final availableItems = itemProvider.items.where((i) {
+            final isPurchaseType = i.itemType == 'purchase' || i.itemType == 'readymade';
+            final isMatchingCat = i.category.trim().toLowerCase() == selectedCategory.trim().toLowerCase();
+            return isPurchaseType && isMatchingCat;
+          }).toList();
+
+          return Container(
+            decoration: BoxDecoration(
+              color: profile.cardColor,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+            ),
+            padding: EdgeInsets.fromLTRB(24, 24, 24, MediaQuery.of(context).viewInsets.bottom + 24),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: profile.secondaryTextColor.withValues(alpha: 0.2),
+                        borderRadius: BorderRadius.circular(2),
                       ),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        decoration: BoxDecoration(color: profile.scaffoldColor, borderRadius: BorderRadius.circular(16)),
-                        child: DropdownButtonHideUnderline(
-                          child: DropdownButton<String>(
-                            value: selectedCategory,
-                            isExpanded: true,
-                            dropdownColor: profile.cardColor,
-                            items: catProvider.categories.map((c) => DropdownMenuItem(value: c.name, child: Text(c.name, style: const TextStyle(fontSize: 12)))).toList(),
-                            onChanged: (v) => setSheetState(() => selectedCategory = v!),
-                          ),
+                  ),
+                  const SizedBox(height: 20),
+                  Text(
+                    editReminder == null ? 'Plan New Purchase' : 'Edit Planned Purchase',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: profile.textColor),
+                  ),
+                  const SizedBox(height: 20),
+
+                  // DROPDOWN 1: CATEGORY SELECTION (Filtered by Purchase / Readymade)
+                  Text(
+                    'PURCHASE CATEGORY',
+                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: profile.secondaryTextColor, letterSpacing: 1),
+                  ),
+                  const SizedBox(height: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: profile.scaffoldColor,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: profile.isDarkMode ? Colors.white10 : Colors.grey.shade200),
+                    ),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        value: purchaseCategories.any((c) => c.name == selectedCategory)
+                            ? selectedCategory
+                            : (purchaseCategories.isNotEmpty ? purchaseCategories.first.name : selectedCategory),
+                        isExpanded: true,
+                        dropdownColor: profile.cardColor,
+                        items: (purchaseCategories.isNotEmpty ? purchaseCategories : catProvider.categories)
+                            .map((c) => DropdownMenuItem(
+                                  value: c.name,
+                                  child: Text(c.name, style: TextStyle(fontWeight: FontWeight.bold, color: profile.textColor, fontSize: 13)),
+                                ))
+                            .toList(),
+                        onChanged: (v) {
+                          if (v != null) {
+                            setSheetState(() {
+                              selectedCategory = v;
+                              nameController.clear();
+                            });
+                          }
+                        },
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // DROPDOWN 2: ITEM SELECTION (Filtered by Selected Category & Purchase Type)
+                  Text(
+                    'ITEM NAME (SELECT FROM $selectedCategory)',
+                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: profile.secondaryTextColor, letterSpacing: 1),
+                  ),
+                  const SizedBox(height: 6),
+                  if (availableItems.isNotEmpty) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                      margin: const EdgeInsets.only(bottom: 10),
+                      decoration: BoxDecoration(
+                        color: profile.scaffoldColor,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: profile.themeColor.withValues(alpha: 0.3)),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          value: availableItems.any((i) => i.name == nameController.text) ? nameController.text : null,
+                          hint: Text("Select $selectedCategory Item", style: TextStyle(fontSize: 12, color: profile.secondaryTextColor)),
+                          isExpanded: true,
+                          dropdownColor: profile.cardColor,
+                          items: availableItems
+                              .map((item) => DropdownMenuItem(
+                                    value: item.name,
+                                    child: Text(
+                                      "${item.name} (${item.unit})",
+                                      style: TextStyle(fontWeight: FontWeight.bold, color: profile.textColor, fontSize: 13),
+                                    ),
+                                  ))
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) {
+                              setSheetState(() => nameController.text = v);
+                            }
+                          },
                         ),
                       ),
                     ),
                   ],
-                ),
-                const SizedBox(height: 16),
-                
-                Row(
-                  children: [
-                    Expanded(
-                      child: InkWell(
-                        onTap: () async {
-                          final d = await ReportHelper.showAppDatePicker(context, selectedDate, profile.themeColor);
-                          if (d != null) setSheetState(() => selectedDate = d);
-                        },
-                        child: _dateTimeBox(DateFormat('dd MMM yyyy').format(selectedDate), Icons.calendar_month, profile),
-                      ),
+
+                  TextField(
+                    controller: nameController,
+                    decoration: InputDecoration(
+                      hintText: 'Or type item name manually...',
+                      prefixIcon: const Icon(Icons.shopping_basket_outlined),
+                      filled: true,
+                      fillColor: profile.scaffoldColor,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: InkWell(
-                        onTap: () async {
-                          final t = await showTimePicker(
-                            context: context, 
-                            initialTime: selectedTime,
-                            builder: (context, child) => Theme(
-                              data: Theme.of(context).copyWith(
-                                colorScheme: profile.isDarkMode 
-                                  ? ColorScheme.dark(primary: profile.themeColor, onPrimary: Colors.white, surface: profile.cardColor)
-                                  : ColorScheme.light(primary: profile.themeColor),
+                    style: TextStyle(color: profile.textColor, fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // QTY & DATE ROW
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('QTY REQUIRED', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: profile.secondaryTextColor, letterSpacing: 1)),
+                            const SizedBox(height: 6),
+                            TextField(
+                              controller: qtyController,
+                              keyboardType: TextInputType.number,
+                              decoration: InputDecoration(
+                                hintText: '1.0',
+                                filled: true,
+                                fillColor: profile.scaffoldColor,
+                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
                               ),
-                              child: child!,
+                              style: TextStyle(color: profile.textColor, fontWeight: FontWeight.bold, fontSize: 13),
                             ),
-                          );
-                          if (t != null) setSheetState(() => selectedTime = t);
-                        },
-                        child: _dateTimeBox(selectedTime.format(context), Icons.access_time, profile),
+                          ],
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
+                      const SizedBox(width: 12),
+
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('DUE DATE', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: profile.secondaryTextColor, letterSpacing: 1)),
+                            const SizedBox(height: 6),
+                            InkWell(
+                              onTap: () async {
+                                final d = await ReportHelper.showAppDatePicker(context, selectedDate, profile.themeColor);
+                                if (d != null) setSheetState(() => selectedDate = d);
+                              },
+                              child: _dateTimeBox(DateFormat('dd MMM').format(selectedDate), Icons.calendar_month, profile),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('TIME', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: profile.secondaryTextColor, letterSpacing: 1)),
+                            const SizedBox(height: 6),
+                            InkWell(
+                              onTap: () async {
+                                final t = await showTimePicker(
+                                  context: context, 
+                                  initialTime: selectedTime,
+                                  builder: (context, child) => Theme(
+                                    data: Theme.of(context).copyWith(
+                                      colorScheme: profile.isDarkMode 
+                                        ? ColorScheme.dark(primary: profile.themeColor, onPrimary: Colors.white, surface: profile.cardColor)
+                                        : ColorScheme.light(primary: profile.themeColor),
+                                    ),
+                                    child: child!,
+                                  ),
+                                );
+                                if (t != null) setSheetState(() => selectedTime = t);
+                              },
+                              child: _dateTimeBox(selectedTime.format(context), Icons.access_time, profile),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
                 
                 Text('PRIORITY', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w900, color: profile.secondaryTextColor, letterSpacing: 1)),
                 const SizedBox(height: 12),
@@ -325,12 +453,12 @@ class PurchaseReminderScreenState extends State<PurchaseReminderScreen> with Sin
                 
                 ElevatedButton(
                   onPressed: () {
-                    if (nameController.text.isEmpty) return;
+                    if (nameController.text.trim().isEmpty) return;
                     final reminder = PurchaseReminderModel(
                       id: editReminder?.id,
-                      itemName: nameController.text,
+                      itemName: nameController.text.trim(),
                       category: selectedCategory,
-                      quantity: double.tryParse(qtyController.text) ?? 0,
+                      quantity: double.tryParse(qtyController.text) ?? 1.0,
                       dueDate: DateTime(selectedDate.year, selectedDate.month, selectedDate.day, selectedTime.hour, selectedTime.minute),
                       priority: priority,
                       note: noteController.text,
@@ -343,16 +471,22 @@ class PurchaseReminderScreenState extends State<PurchaseReminderScreen> with Sin
                     }
                     Navigator.pop(ctx);
                   },
-                  style: ElevatedButton.styleFrom(minimumSize: const Size(double.infinity, 56)),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: profile.themeColor,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(double.infinity, 50),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
                   child: Text(editReminder == null ? 'SAVE REMINDER' : 'UPDATE REMINDER', style: const TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1)),
                 ),
               ],
             ),
           ),
-        ),
-      ),
-    );
-  }
+        );
+      },
+    ),
+  );
+}
 
   Widget _dateTimeBox(String text, IconData icon, ProfileProvider profile) {
     return Container(
@@ -507,6 +641,8 @@ class _ReminderCard extends StatelessWidget {
                         bool? purchased = await Navigator.push(context, MaterialPageRoute(builder: (c) => EntryScreen(
                           initialType: 'purchase',
                           initialCategory: reminder.category,
+                          initialItemName: reminder.itemName,
+                          initialQty: reminder.quantity,
                         )));
                         
                         if (purchased == true) {

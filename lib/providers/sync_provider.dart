@@ -7,6 +7,7 @@ import 'package:apna_hisaab/models/staff_model.dart';
 import 'package:apna_hisaab/models/recipe_model.dart';
 import 'package:apna_hisaab/services/firebase_service.dart';
 import 'package:apna_hisaab/core/database/database_helper.dart';
+import 'package:apna_hisaab/core/sync/central_sync_engine.dart';
 import 'package:apna_hisaab/providers/transaction_provider.dart';
 import 'package:apna_hisaab/providers/item_provider.dart';
 import 'package:apna_hisaab/providers/category_provider.dart';
@@ -251,8 +252,15 @@ class SyncProvider with ChangeNotifier {
         hasUpdates = true;
       }
 
-      if (hasUpdates && context != null && context.mounted) {
-        _refreshProviders(context);
+      if (hasUpdates) {
+        if (context != null && context.mounted) {
+          _refreshProviders(context);
+        }
+        CentralSyncEngine.instance.notifyChange('transactions');
+        CentralSyncEngine.instance.notifyChange('items');
+        CentralSyncEngine.instance.notifyChange('categories');
+        CentralSyncEngine.instance.notifyChange('staff');
+        CentralSyncEngine.instance.notifyChange('purchase_reminders');
       }
 
       await _saveLastSyncTime();

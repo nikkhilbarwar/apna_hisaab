@@ -158,35 +158,101 @@ class FirebaseService {
 
   Future<bool> syncTransaction(TransactionModel tx) async {
     try {
+      final docKey = (tx.transactionUuid.isNotEmpty)
+          ? tx.transactionUuid
+          : (tx.id?.toString() ?? "TX_${tx.date.millisecondsSinceEpoch}");
+      final txMap = tx.toMap();
+
       if (_isLicenseValid) {
         final licenseRef = _firestore.collection('licenses').doc(activeLicenseKey);
+        final txDocRef = licenseRef.collection('transactions').doc(docKey);
         final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
         final statsRef = licenseRef.collection('daily_stats').doc(today);
 
-        await _firestore.runTransaction((transaction) async {
-          // 1. Sync the transaction document
-          transaction.set(
-            licenseRef.collection('transactions').doc(tx.id?.toString()),
-            tx.toMap(),
-            SetOptions(merge: true),
-          );
+        // STAGE 1: Build Document References for Reads
+        final List<Map<String, dynamic>> movementsToProcess = [];
 
-          // 2. Increment transaction count in the license metadata
-          transaction.update(licenseRef, {
-            'tx_count': FieldValue.increment(1),
-            'last_activity': FieldValue.serverTimestamp(),
+        for (var snapshot in tx.itemSnapshots) {
+          if (snapshot.id <= 0) continue;
+          final double delta = (tx.type == 'sale' || tx.type == 'income')
+              ? -snapshot.qty
+              : (tx.type == 'purchase' ? snapshot.qty : 0.0);
+          if (delta == 0) continue;
+
+          final itemRef = licenseRef.collection('items').doc(snapshot.id.toString());
+          final movementRef = itemRef.collection('movements').doc(snapshot.movementUuid);
+
+          movementsToProcess.add({
+            'itemRef': itemRef,
+            'movementRef': movementRef,
+            'snapshot': snapshot,
+            'delta': delta,
           });
+        }
 
-          // 3. Increment daily stats
-          transaction.set(statsRef, {
-            'count': FieldValue.increment(1),
-            'date': today,
-            'updated_at': FieldValue.serverTimestamp(),
-          }, SetOptions(merge: true));
+        // STAGE 2: Execute Firestore Transaction (Reads FIRST, then Writes)
+        await _firestore.runTransaction((transaction) async {
+          // Read transaction doc
+          final txDoc = await transaction.get(txDocRef);
+
+          // Read movement docs
+          final List<bool> movementExists = [];
+          for (var item in movementsToProcess) {
+            final mDoc = await transaction.get(item['movementRef'] as DocumentReference);
+            movementExists.add(mDoc.exists);
+          }
+
+          // STAGE 3: Idempotent Validation & Writes
+          // Set Transaction Document
+          transaction.set(txDocRef, txMap, SetOptions(merge: true));
+
+          // Increment daily stats & license tx count ONLY if transaction doc is new
+          if (!txDoc.exists) {
+            transaction.update(licenseRef, {
+              'tx_count': FieldValue.increment(1),
+              'last_activity': FieldValue.serverTimestamp(),
+            });
+
+            transaction.set(statsRef, {
+              'count': FieldValue.increment(1),
+              'date': today,
+              'updated_at': FieldValue.serverTimestamp(),
+            }, SetOptions(merge: true));
+          }
+
+          // Process Item Stock & Movement Logs
+          for (int i = 0; i < movementsToProcess.length; i++) {
+            final item = movementsToProcess[i];
+            final bool alreadyApplied = movementExists[i];
+
+            if (!alreadyApplied) {
+              final DocumentReference mRef = item['movementRef'];
+              final DocumentReference iRef = item['itemRef'];
+              final snapshot = item['snapshot'] as TransactionItemSnapshot;
+              final double delta = item['delta'];
+
+              transaction.set(mRef, {
+                'movement_uuid': snapshot.movementUuid,
+                'transaction_uuid': docKey,
+                'item_id': snapshot.id,
+                'movement_type': tx.type == 'sale' ? 'SALE_DEDUCT' : 'PURCHASE_ADD',
+                'delta': delta,
+                'created_at': FieldValue.serverTimestamp(),
+                'source_device_id': tx.deviceId,
+              });
+
+              transaction.update(iRef, {
+                'current_stock': FieldValue.increment(delta),
+                'updated_at': FieldValue.serverTimestamp(),
+              });
+            } else {
+              debugPrint("⚠️ CLOUD IDEMPOTENCY: Movement ${item['snapshot'].movementUuid} already applied in Cloud. Skipping stock increment!");
+            }
+          }
         });
       } else {
-        await _collection('transactions').doc(tx.id?.toString()).set(
-          tx.toMap(),
+        await _collection('transactions').doc(docKey).set(
+          txMap,
           SetOptions(merge: true),
         );
       }
@@ -223,14 +289,16 @@ class FirebaseService {
     // Path C: Root Path (Legacy fallback)
     pathsToScan.add(_firestore.collection(collectionName));
 
-    // 2. Execute fetches in parallel
+    // 2. Execute fetches in parallel with robust query fallback
     final snapshots = await Future.wait(pathsToScan.map((col) async {
       try {
-        Query query = col;
         if (since != null) {
-          query = query.where('updated_at', isGreaterThan: since.toIso8601String());
+          try {
+            final snap = await col.where('updated_at', isGreaterThan: since.toIso8601String()).get();
+            if (snap.docs.isNotEmpty) return snap;
+          } catch (_) {}
         }
-        return await query.get();
+        return await col.get();
       } catch (e) {
         debugPrint("⚠️ FIREBASE Scan Skip [${col.path}]: $e");
         return null;
@@ -260,6 +328,16 @@ class FirebaseService {
     
     debugPrint("📦 FIREBASE: Deep Scan for '$collectionName' finished. Total Unique Docs: ${mergedData.length}");
     return mergedData.values.toList();
+  }
+
+  // --- Real-time Streams for Central Sync Engine ---
+  Stream<QuerySnapshot> getCollectionStream(String collectionName) {
+    try {
+      return _collection(collectionName).snapshots();
+    } catch (e) {
+      debugPrint("Error getting collection stream [$collectionName]: $e");
+      return const Stream.empty();
+    }
   }
 
   // --- Fetch Methods for masterRestoreFromCloud ---

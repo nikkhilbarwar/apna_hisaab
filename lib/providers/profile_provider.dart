@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:apna_hisaab/services/license_service.dart';
 import 'package:apna_hisaab/services/local_auth_service.dart';
 import 'package:apna_hisaab/services/firebase_service.dart';
+import 'package:apna_hisaab/core/sync/central_sync_engine.dart';
 import 'package:apna_hisaab/core/widgets/app_bottom_sheet.dart';
 
 class ProfileProvider with ChangeNotifier {
@@ -222,8 +223,11 @@ class ProfileProvider with ChangeNotifier {
       // Check if we have local data, if not try fetching from cloud
       final hasLocalData = prefs.containsKey(_getUKey('business_name'));
       
-      // Update active license key in FirebaseService for partitioning
+      // Update active license key in FirebaseService for partitioning & restart real-time stream subscriptions
       FirebaseService.activeLicenseKey = (_licenseKey.trim().isNotEmpty) ? _licenseKey : 'NONE';
+      if (_licenseKey.trim().isNotEmpty) {
+        CentralSyncEngine.instance.restartSubscriptions(isOwnerOrAdmin: true);
+      }
       
       if (!hasLocalData && _isCloudSyncEnabled) {
         await fetchProfileFromCloud();

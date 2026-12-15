@@ -20,6 +20,8 @@ import 'package:apna_hisaab/providers/supplier_provider.dart';
 import 'package:apna_hisaab/providers/unit_provider.dart';
 import 'package:apna_hisaab/providers/purchase_reminder_provider.dart';
 import 'package:apna_hisaab/providers/profile_provider.dart';
+import 'package:apna_hisaab/core/sync/central_sync_engine.dart';
+import 'package:apna_hisaab/repositories/transaction_repository.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_root.dart';
@@ -57,6 +59,13 @@ class TransactionProvider with ChangeNotifier {
     _initializeData();
     _setupConnectivityListener();
     _startScheduledSync();
+
+    CentralSyncEngine.instance.initialize();
+    CentralSyncEngine.instance.addChangeListener((entityType) async {
+      if (entityType == 'transactions' || entityType == 'daily_stats') {
+        await fetchTransactions();
+      }
+    });
   }
 
   Future<void> _initializeData() async {
@@ -421,7 +430,7 @@ class TransactionProvider with ChangeNotifier {
 
       await _ensureToken(tx);
 
-      int id = await DatabaseHelper.instance.insertTransaction(tx);
+      int id = await TransactionRepository.instance.addTransaction(tx);
       tx.id = id;
 
       _allTransactions.insert(0, tx);
@@ -782,7 +791,7 @@ class TransactionProvider with ChangeNotifier {
       tx.isSynced = 0;
       notifyListeners();
 
-      await DatabaseHelper.instance.softDeleteTransaction(id);
+      await TransactionRepository.instance.softDeleteTransaction(id);
       await _applyStockEffect(tx, itemProvider, isAddingEffect: false);
       await NotificationService().cancelOrderReminders(id);
 

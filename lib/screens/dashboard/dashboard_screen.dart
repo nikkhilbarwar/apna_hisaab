@@ -23,6 +23,8 @@ import 'package:apna_hisaab/screens/profile/profile_screen.dart';
 import 'package:apna_hisaab/screens/admin/admin_panel_screen.dart';
 import 'package:apna_hisaab/screens/dashboard/widgets/transaction_detail_sheet.dart';
 
+import '../../core/sync/central_sync_engine.dart';
+
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
 
@@ -435,9 +437,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
             Expanded(
               child: RefreshIndicator(
                 onRefresh: () async {
-                  await syncProvider.syncAllToCloudSilently();
-                  if (mounted) {
-                    await syncProvider.syncCloudToLocalSilently(context: context);
+                  try {
+                    // 1. Instant local refetch from SQLite (< 200ms)
+                    await Future.wait([
+                      txProvider.fetchTransactions(),
+                      itemProvider.fetchItems(),
+                      staffProvider.fetchStaff(),
+                      reminderProvider.fetchReminders(),
+                    ]);
+
+                    // 2. Trigger fast outbox queue flush & cloud sync (bounded to 2.5s)
+                    await Future.any([
+                      CentralSyncEngine.instance.processOutboxQueue(),
+                      syncProvider.syncAllToCloudSilently(),
+                      Future.delayed(const Duration(milliseconds: 2500)),
+                    ]);
+
+                    // 3. Final refresh to update UI state
+                    if (mounted) {
+                      await txProvider.fetchTransactions();
+                      await itemProvider.fetchItems();
+                      setState(() {});
+                    }
+                  } catch (e) {
+                    debugPrint("Pull-to-refresh error: $e");
                   }
                 },
                 child: CustomScrollView(
@@ -452,82 +475,89 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Row(
-                          children: [
-                            // Business Logo Container
-                            Container(
-                              width: 44,
-                              height: 44,
-                              padding: const EdgeInsets.all(4),
-                              decoration: BoxDecoration(
-                                color: themeColor.withValues(alpha: 0.1),
-                                shape: BoxShape.circle,
-                              ),
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(22),
-                                child: (profileProvider.logoPath.isNotEmpty && File(profileProvider.logoPath).existsSync())
-                                    ? Image.file(File(profileProvider.logoPath), fit: BoxFit.cover)
-                                    : Image.asset(
-                                        'assets/app_image/foodcart.png',
-                                        fit: BoxFit.contain,
-                                        errorBuilder: (_, __, ___) => Icon(
-                                          Icons.storefront_rounded,
-                                          color: themeColor,
-                                          size: 24,
-                                        ),
-                                      ),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Text(
-                                      'Apna Hisaab',
-                                      style: TextStyle(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.w900,
-                                        color: profileProvider.textColor,
-                                        letterSpacing: -0.3,
-                                      ),
-                                    ),
-                                    if (profileProvider.isSysAdmin) ...[
-                                      const SizedBox(width: 6),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: Colors.purple.withValues(alpha: 0.15),
-                                          borderRadius: BorderRadius.circular(6),
-                                        ),
-                                        child: const Text(
-                                          'ADMIN',
-                                          style: TextStyle(
-                                            color: Colors.purple,
-                                            fontSize: 9,
-                                            fontWeight: FontWeight.bold,
+                        Expanded(
+                          child: Row(
+                            children: [
+                              // Business Logo Container
+                              Container(
+                                width: 44,
+                                height: 44,
+                                padding: const EdgeInsets.all(4),
+                                decoration: BoxDecoration(
+                                  color: themeColor.withValues(alpha: 0.1),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(22),
+                                  child: (profileProvider.logoPath.isNotEmpty && File(profileProvider.logoPath).existsSync())
+                                      ? Image.file(File(profileProvider.logoPath), fit: BoxFit.cover)
+                                      : Image.asset(
+                                          'assets/app_image/foodcart.png',
+                                          fit: BoxFit.contain,
+                                          errorBuilder: (_, __, ___) => Icon(
+                                            Icons.storefront_rounded,
+                                            color: themeColor,
+                                            size: 24,
                                           ),
                                         ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Text(
+                                          'Apna Hisaab',
+                                          style: TextStyle(
+                                            fontSize: 18,
+                                            fontWeight: FontWeight.w900,
+                                            color: profileProvider.textColor,
+                                            letterSpacing: -0.3,
+                                          ),
+                                        ),
+                                        if (profileProvider.isSysAdmin) ...[
+                                          const SizedBox(width: 6),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: Colors.purple.withValues(alpha: 0.15),
+                                              borderRadius: BorderRadius.circular(6),
+                                            ),
+                                            child: const Text(
+                                              'ADMIN',
+                                              style: TextStyle(
+                                                color: Colors.purple,
+                                                fontSize: 9,
+                                                fontWeight: FontWeight.bold,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                    Text(
+                                      profileProvider.businessName.isNotEmpty
+                                          ? profileProvider.businessName
+                                          : 'My Business',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: profileProvider.secondaryTextColor,
                                       ),
-                                    ],
+                                    ),
                                   ],
                                 ),
-                                Text(
-                                  profileProvider.businessName.isNotEmpty
-                                      ? profileProvider.businessName
-                                      : 'My Business',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: profileProvider.secondaryTextColor,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
+                              ),
+                            ],
+                          ),
                         ),
+                        const SizedBox(width: 8),
 
                         Row(
                           children: [
@@ -630,17 +660,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 2.0),
                   child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(Icons.location_on_outlined, size: 14, color: profileProvider.secondaryTextColor),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2.0),
+                        child: Icon(Icons.location_on_outlined, size: 14, color: profileProvider.secondaryTextColor),
+                      ),
                       const SizedBox(width: 4),
-                      Text(
-                        profileProvider.address.isNotEmpty
-                            ? "${profileProvider.address} (Active)"
-                            : "Main Street Food Cart (Active)",
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: profileProvider.secondaryTextColor,
+                      Expanded(
+                        child: Text(
+                          profileProvider.address.isNotEmpty
+                              ? "${profileProvider.address} (Active)"
+                              : "Main Street Food Cart (Active)",
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: profileProvider.secondaryTextColor,
+                          ),
                         ),
                       ),
                     ],
@@ -1689,50 +1727,274 @@ class _DashboardScreenState extends State<DashboardScreen> {
     StaffProvider staffProvider,
     ProfileProvider profile,
   ) {
-    final delayedPendingTxs = txProvider.pendingTransactions.where((tx) {
-      return tx.date.isBefore(DateTime.now().subtract(const Duration(minutes: 15)));
-    }).toList();
-
-    final lowStockItems = itemProvider.pendingAlertItems;
-    final pendingReminders = reminderProvider.reminders.where((r) => r.status == 'pending').toList();
-    final hasAnyAlert = delayedPendingTxs.isNotEmpty || lowStockItems.isNotEmpty || pendingReminders.isNotEmpty;
-
     AppBottomSheet.show(
       context: context,
       profile: profile,
       title: "Real-Time System Notifications",
       child: StatefulBuilder(
         builder: (ctx, setSheetState) {
+          final delayedPendingTxs = txProvider.pendingTransactions.where((tx) {
+            return tx.date.isBefore(DateTime.now().subtract(const Duration(minutes: 15)));
+          }).toList();
+
+          final lowStockItems = itemProvider.pendingAlertItems;
+          final pendingReminders = reminderProvider.reminders.where((r) {
+            final now = DateTime.now();
+            final isDueTodayOrPast = r.dueDate.isBefore(DateTime(now.year, now.month, now.day, 23, 59, 59));
+            return r.status == 'pending' && isDueTodayOrPast;
+          }).toList();
+          
+          final hasAnyAlert = delayedPendingTxs.isNotEmpty || lowStockItems.isNotEmpty || pendingReminders.isNotEmpty;
           return Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // DELAYED PENDING ORDERS (> 15 MINS)
+              // DELAYED PENDING ORDERS (> 15 MINS) - EXPANDABLE INLINE (TOP ORDER EXPANDED BY DEFAULT)
               if (delayedPendingTxs.isNotEmpty) ...[
                 Text(
                   "DELAYED PENDING ORDERS (> 15 MINS)",
                   style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.orange.shade800, letterSpacing: 1),
                 ),
                 const SizedBox(height: 6),
-                ...delayedPendingTxs.map((tx) {
-                  final minsAgo = DateTime.now().difference(tx.date).inMinutes;
+                ...delayedPendingTxs.map((txItem) {
+                  final minsAgo = DateTime.now().difference(txItem.date).inMinutes;
+                  final isExpanded = _expandedOrderId == txItem.id || (delayedPendingTxs.isNotEmpty && txItem == delayedPendingTxs.first);
+                  final snapshots = txItem.itemSnapshots;
+                  final firstItemName = snapshots.isNotEmpty ? snapshots.first.name : "Order";
+                  final formattedBillNum = getFormattedBillNumber(txItem, txProvider.transactions);
+
                   return Container(
-                    margin: const EdgeInsets.only(bottom: 8),
+                    margin: const EdgeInsets.only(bottom: 10),
                     decoration: BoxDecoration(
-                      color: Colors.orange.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.orange.withValues(alpha: 0.2)),
+                      color: profile.cardColor,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: Colors.orange.withValues(alpha: 0.3)),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.03),
+                          blurRadius: 6,
+                          offset: const Offset(0, 2),
+                        ),
+                      ],
                     ),
-                    child: ListTile(
-                      dense: true,
-                      leading: const CircleAvatar(radius: 14, backgroundColor: Colors.orange, child: Icon(Icons.timer_outlined, color: Colors.white, size: 16)),
-                      title: Text("Order #${tx.id} • Delay $minsAgo mins", style: TextStyle(fontWeight: FontWeight.bold, color: profile.textColor, fontSize: 13)),
-                      subtitle: Text("Amount: ₹${tx.amount.toStringAsFixed(0)} • Tap to review order", style: TextStyle(fontSize: 11, color: profile.secondaryTextColor)),
-                      trailing: const Icon(Icons.chevron_right_rounded, color: Colors.orange, size: 20),
-                      onTap: () {
-                        Navigator.pop(context);
-                        _showTransactionDetailSheet(context, tx);
-                      },
+                    child: Column(
+                      children: [
+                        InkWell(
+                          onTap: () {
+                            setSheetState(() {
+                              if (_expandedOrderId == txItem.id) {
+                                _expandedOrderId = null;
+                              } else {
+                                _expandedOrderId = txItem.id;
+                              }
+                            });
+                          },
+                          borderRadius: BorderRadius.circular(16),
+                          child: Padding(
+                            padding: const EdgeInsets.all(12.0),
+                            child: Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(8),
+                                  decoration: BoxDecoration(
+                                    color: Colors.orange.withValues(alpha: 0.15),
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: const Icon(Icons.timer_outlined, color: Colors.orange, size: 18),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        "Order #$formattedBillNum • $firstItemName (Delay $minsAgo mins)",
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w900,
+                                          fontSize: 13,
+                                          color: profile.textColor,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        "${DateFormat('hh:mm a').format(txItem.date)} • ${txItem.customerContact.isNotEmpty ? txItem.customerContact : 'Dine-in'}",
+                                        style: TextStyle(fontSize: 11, color: profile.secondaryTextColor),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.end,
+                                  children: [
+                                    Text(
+                                      "₹${txItem.amount.toStringAsFixed(0)}",
+                                      style: const TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w900,
+                                        color: Colors.orange,
+                                      ),
+                                    ),
+                                    Icon(
+                                      isExpanded ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
+                                      color: profile.secondaryTextColor,
+                                      size: 18,
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        if (isExpanded) ...[
+                          const Divider(height: 1),
+                          Padding(
+                            padding: const EdgeInsets.all(12.0),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                ...snapshots.asMap().entries.map((entry) {
+                                  final itemIndex = entry.key;
+                                  final snapshot = entry.value;
+
+                                  return Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 2.0),
+                                    child: Row(
+                                      children: [
+                                        Checkbox(
+                                          value: snapshot.checked,
+                                          activeColor: Colors.orange,
+                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+                                          onChanged: (val) async {
+                                            final updatedList = List<TransactionItemSnapshot>.from(snapshots);
+                                            updatedList[itemIndex] = snapshot.copyWith(checked: val ?? false);
+                                            await txProvider.updateTransactionSnapshots(txItem.id, updatedList);
+                                            setSheetState(() {});
+                                          },
+                                        ),
+                                        Expanded(
+                                          child: Text(
+                                            "${snapshot.name} (${snapshot.variant} x ${snapshot.qty.toStringAsFixed(0)})",
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.bold,
+                                              decoration: snapshot.checked ? TextDecoration.lineThrough : TextDecoration.none,
+                                              color: snapshot.checked ? Colors.grey : profile.textColor,
+                                            ),
+                                          ),
+                                        ),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                          decoration: BoxDecoration(
+                                            color: profile.isDarkMode ? Colors.white12 : Colors.grey.shade100,
+                                            borderRadius: BorderRadius.circular(8),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              InkWell(
+                                                onTap: () async {
+                                                  if (snapshot.qty > 1) {
+                                                    final updatedList = List<TransactionItemSnapshot>.from(snapshots);
+                                                    updatedList[itemIndex] = snapshot.copyWith(qty: snapshot.qty - 1);
+                                                    await txProvider.updateTransactionSnapshots(txItem.id, updatedList);
+                                                    setSheetState(() {});
+                                                  }
+                                                },
+                                                child: const Icon(Icons.remove, size: 14),
+                                              ),
+                                              Padding(
+                                                padding: const EdgeInsets.symmetric(horizontal: 4.0),
+                                                child: Text(
+                                                  snapshot.qty.toStringAsFixed(1),
+                                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: profile.textColor),
+                                                ),
+                                              ),
+                                              InkWell(
+                                                onTap: () async {
+                                                  final updatedList = List<TransactionItemSnapshot>.from(snapshots);
+                                                  updatedList[itemIndex] = snapshot.copyWith(qty: snapshot.qty + 1);
+                                                  await txProvider.updateTransactionSnapshots(txItem.id, updatedList);
+                                                  setSheetState(() {});
+                                                },
+                                                child: const Icon(Icons.add, size: 14),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                }),
+                                const SizedBox(height: 10),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: OutlinedButton.icon(
+                                        onPressed: () {
+                                          Navigator.pop(context);
+                                          Navigator.push(
+                                            context,
+                                            MaterialPageRoute(
+                                              builder: (c) => EntryScreen(transaction: txItem),
+                                            ),
+                                          );
+                                        },
+                                        icon: const Icon(Icons.add_shopping_cart_rounded, size: 14),
+                                        label: const Text("Add More", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 10)),
+                                        style: OutlinedButton.styleFrom(
+                                          padding: const EdgeInsets.symmetric(vertical: 8),
+                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: ElevatedButton.icon(
+                                        onPressed: () {
+                                          Navigator.pop(context);
+                                          final cartItems = _convertSnapshotsToCart(txItem.itemSnapshots);
+                                          Navigator.push(
+                                            context,
+                                            MaterialPageRoute(
+                                              builder: (c) => CartDetailsScreen(
+                                                cart: cartItems,
+                                                type: txItem.type,
+                                                selectedCategory: txItem.category.isNotEmpty ? txItem.category : 'All',
+                                                selectedDate: txItem.date,
+                                                existingTransaction: txItem,
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                        icon: const Icon(Icons.receipt_long_rounded, size: 14),
+                                        label: const Text("COMPLETE BILL", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 10)),
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor: Colors.orange,
+                                          foregroundColor: Colors.white,
+                                          padding: const EdgeInsets.symmetric(vertical: 8),
+                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    IconButton(
+                                      onPressed: () async {
+                                        await txProvider.softDeleteTransaction(txItem.id!, itemProvider);
+                                        setSheetState(() {});
+                                      },
+                                      icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
+                                      style: IconButton.styleFrom(
+                                        backgroundColor: Colors.red.withValues(alpha: 0.1),
+                                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   );
                 }),
@@ -1813,11 +2075,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.end,
                           children: [
+                            // MARK BOUGHT BUTTON: Opens Purchase Entry Screen pre-loaded with item name and quantity!
                             TextButton.icon(
                               onPressed: () async {
+                                Navigator.pop(context);
                                 rem.status = 'bought';
                                 await reminderProvider.updateReminder(rem);
-                                setSheetState(() {});
+                                await reminderProvider.fetchReminders();
+                                if (context.mounted) {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (c) => EntryScreen(
+                                        initialType: 'purchase',
+                                        initialCategory: rem.category,
+                                        initialItemName: rem.itemName,
+                                        initialQty: rem.quantity,
+                                      ),
+                                    ),
+                                  );
+                                }
                               },
                               icon: const Icon(Icons.check_circle_outline, size: 14, color: Colors.green),
                               label: const Text("MARK BOUGHT", style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.green)),
@@ -1827,10 +2104,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               ),
                             ),
                             const SizedBox(width: 6),
+
+                            // SKIP BUTTON: Shifts due date to NEXT DAY
                             TextButton.icon(
                               onPressed: () async {
-                                rem.status = 'skipped';
+                                rem.dueDate = DateTime.now().add(const Duration(days: 1));
+                                rem.status = 'pending';
                                 await reminderProvider.updateReminder(rem);
+                                await reminderProvider.fetchReminders();
                                 setSheetState(() {});
                               },
                               icon: const Icon(Icons.close_rounded, size: 14, color: Colors.orange),
@@ -1841,12 +2122,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               ),
                             ),
                             const SizedBox(width: 6),
+
+                            // TRASH BUTTON: Deletes permanently from SQLite & Firestore
                             IconButton(
                               constraints: const BoxConstraints(),
                               padding: const EdgeInsets.all(4),
                               onPressed: () async {
-                                await reminderProvider.deleteReminder(rem.id!);
-                                setSheetState(() {});
+                                if (rem.id != null) {
+                                  await reminderProvider.softDeleteReminder(rem.id!);
+                                  await reminderProvider.deleteReminder(rem.id!);
+                                  await reminderProvider.fetchReminders();
+                                  setSheetState(() {});
+                                }
                               },
                               icon: const Icon(Icons.delete_outline, size: 16, color: Colors.red),
                             ),
@@ -2159,17 +2446,42 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Widget _buildCloudSyncIconButton(SyncProvider sync, ProfileProvider profile) {
+    final txProvider = Provider.of<TransactionProvider>(context, listen: false);
+    final itemProvider = Provider.of<ItemProvider>(context, listen: false);
+    final staffProvider = Provider.of<StaffProvider>(context, listen: false);
+    final reminderProvider = Provider.of<PurchaseReminderProvider>(context, listen: false);
+
     return InkWell(
-      onTap: () {
-        final lastSync = sync.lastSyncTimestamp;
-        final timeStr = lastSync != null ? DateFormat('hh:mm a').format(lastSync) : 'Never';
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Cloud Sync Active • Last synced: $timeStr'),
-            behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 2),
-          ),
-        );
+      onTap: () async {
+        try {
+          // 1. Trigger Outbox Queue Flush & Re-subscribe Streams
+          CentralSyncEngine.instance.processOutboxQueue();
+          CentralSyncEngine.instance.restartSubscriptions(isOwnerOrAdmin: true);
+
+          // 2. Refetch all local Providers from SQLite
+          await Future.wait([
+            txProvider.fetchTransactions(),
+            itemProvider.fetchItems(),
+            staffProvider.fetchStaff(),
+            reminderProvider.fetchReminders(),
+          ]);
+
+          if (mounted) setState(() {});
+
+          final timeStr = DateFormat('hh:mm:ss a').format(DateTime.now());
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('⚡ Real-Time Cloud Sync Refreshed • $timeStr'),
+                behavior: SnackBarBehavior.floating,
+                duration: const Duration(seconds: 2),
+                backgroundColor: Colors.green.shade800,
+              ),
+            );
+          }
+        } catch (e) {
+          debugPrint("Cloud Sync Button Tap Error: $e");
+        }
       },
       borderRadius: BorderRadius.circular(20),
       child: Container(

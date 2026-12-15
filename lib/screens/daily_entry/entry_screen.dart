@@ -23,12 +23,16 @@ class EntryScreen extends StatefulWidget {
   final TransactionModel? transaction;
   final String? initialType;
   final String? initialCategory;
+  final String? initialItemName;
+  final double? initialQty;
 
   const EntryScreen({
     super.key,
     this.transaction,
     this.initialType,
     this.initialCategory,
+    this.initialItemName,
+    this.initialQty,
   });
 
   @override
@@ -60,7 +64,52 @@ class _EntryScreenState extends State<EntryScreen>
 
     if (widget.transaction != null) {
       _loadExistingItems();
+    } else if (widget.initialItemName != null && widget.initialItemName!.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _preselectInitialItem();
+      });
     }
+  }
+
+  void _preselectInitialItem() {
+    if (widget.initialItemName == null || widget.initialItemName!.isEmpty) return;
+    final itemProvider = Provider.of<ItemProvider>(context, listen: false);
+    final targetName = widget.initialItemName!.trim().toLowerCase();
+
+    ItemModel? foundItem;
+    try {
+      foundItem = itemProvider.items.firstWhere(
+        (i) => i.name.trim().toLowerCase() == targetName,
+      );
+    } catch (_) {}
+
+    final double qty = widget.initialQty ?? 1.0;
+    final itemToUse = foundItem ??
+        ItemModel(
+          name: widget.initialItemName!,
+          category: widget.initialCategory ?? 'General',
+          unit: 'pcs',
+          minStock: 0,
+          currentStock: 0,
+          price: 0,
+          itemType: 'purchase',
+        );
+
+    setState(() {
+      _cart.add(
+        CartItem(
+          item: itemToUse,
+          quantity: qty,
+          price: itemToUse.purchasePrice ?? itemToUse.price ?? 0.0,
+          variant: 'Full',
+          unit: itemToUse.unit,
+          extraPieces: 0,
+          extraPrice: 0,
+          servingMethod: 'Takeaway',
+          tableNumber: '',
+        ),
+      );
+    });
   }
 
   @override

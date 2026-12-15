@@ -1561,12 +1561,7 @@ class _CartDetailsScreenState extends State<CartDetailsScreen> {
       }
 
       if (mounted) {
-        if (isPending) {
-          Navigator.of(context).popUntil((route) => route.isFirst);
-        } else {
-          Navigator.pop(context, true);
-          Navigator.pop(context);
-        }
+        Navigator.of(context).popUntil((route) => route.isFirst);
       }
     } catch (e) {
       if (mounted)

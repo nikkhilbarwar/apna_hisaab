@@ -6,6 +6,7 @@ import 'package:apna_hisaab/models/item_model.dart';
 import 'package:apna_hisaab/models/category_model.dart';
 import 'package:apna_hisaab/models/recipe_model.dart';
 import 'package:apna_hisaab/services/firebase_service.dart';
+import 'package:apna_hisaab/core/sync/central_sync_engine.dart';
 
 class ItemProvider with ChangeNotifier {
   List<ItemModel> _items = [];
@@ -190,6 +191,11 @@ class ItemProvider with ChangeNotifier {
   ItemProvider() {
     refreshData();
     _setupConnectivityListener();
+    CentralSyncEngine.instance.addChangeListener((entityType) async {
+      if (entityType == 'items' || entityType == 'categories' || entityType == 'recipes') {
+        await refreshData();
+      }
+    });
   }
 
   Future<void> refreshData() async {

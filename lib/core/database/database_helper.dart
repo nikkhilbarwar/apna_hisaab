@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -94,7 +95,7 @@ class DatabaseHelper {
       return await databaseFactoryFfi.openDatabase(
         path,
         options: OpenDatabaseOptions(
-          version: 40,
+          version: 42,
           onCreate: _createDB,
           onUpgrade: (db, oldVersion, newVersion) async {
             debugPrint("MIGRATION: Upgrading from $oldVersion to $newVersion");
@@ -106,7 +107,7 @@ class DatabaseHelper {
 
     return await openDatabase(
       path, 
-      version: 40,
+      version: 42,
       onCreate: _createDB, 
       onUpgrade: (db, oldVersion, newVersion) async {
         debugPrint("MIGRATION: Upgrading from $oldVersion to $newVersion");
@@ -141,6 +142,25 @@ class DatabaseHelper {
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 42) {
+      await _ensureTableColumn(db, 'transactions', 'transaction_uuid', 'TEXT');
+      await _ensureTableColumn(db, 'transactions', 'device_id', 'TEXT DEFAULT "DEV_LOCAL"');
+      await _createStockMovementLedgerTable(db);
+
+      // Backfill transaction_uuid for legacy transactions deterministically
+      try {
+        await db.execute('''
+          UPDATE transactions 
+          SET transaction_uuid = 'tx_legacy_' || COALESCE(license_id, 'DEV') || '_' || id || '_' || replace(replace(replace(date, '-', ''), 'T', ''), ':', '')
+          WHERE transaction_uuid IS NULL OR transaction_uuid = ''
+        ''');
+      } catch (e) {
+        debugPrint("MIGRATION v42 BACKFILL WARNING: $e");
+      }
+    }
+    if (oldVersion < 41) {
+      await _createSyncOutboxTable(db);
+    }
     if (oldVersion < 40) {
       await _addLicenseIdToTables(db);
     }
@@ -484,6 +504,44 @@ class DatabaseHelper {
         license_id TEXT DEFAULT "NONE"
       )
     ''');
+
+    await _createSyncOutboxTable(db);
+    await _createStockMovementLedgerTable(db);
+  }
+
+  Future<void> _createSyncOutboxTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS sync_outbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        operation_id TEXT UNIQUE,
+        entity_type TEXT,
+        entity_id TEXT,
+        action TEXT,
+        payload TEXT,
+        created_at TEXT,
+        retry_count INTEGER DEFAULT 0,
+        status TEXT DEFAULT 'pending',
+        last_error TEXT,
+        license_id TEXT DEFAULT 'NONE'
+      )
+    ''');
+  }
+
+  Future<void> _createStockMovementLedgerTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS stock_movement_ledger (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id TEXT UNIQUE NOT NULL,
+        transaction_uuid TEXT NOT NULL,
+        item_id INTEGER NOT NULL,
+        movement_type TEXT NOT NULL,
+        quantity_delta REAL NOT NULL,
+        created_at TEXT NOT NULL,
+        source_device_id TEXT NOT NULL,
+        license_id TEXT DEFAULT 'NONE',
+        is_cloud_confirmed INTEGER DEFAULT 0
+      )
+    ''');
   }
 
   Future<void> clearAllData() async {
@@ -538,6 +596,156 @@ class DatabaseHelper {
       }
     });
     return count;
+  }
+
+  /// Single Atomic SQLite Transaction for Transaction Insert, Stock Ledger & Outbox Enqueue
+  Future<int> addTransactionAtomicIdempotent(TransactionModel tx) async {
+    final db = await database;
+    int id = 0;
+
+    await db.transaction((txn) async {
+      // 1. Verify existence INSIDE the atomic SQLite transaction
+      final existing = await txn.query(
+        'transactions',
+        where: 'transaction_uuid = ?',
+        whereArgs: [tx.transactionUuid],
+      );
+
+      if (existing.isNotEmpty) {
+        final existingMap = existing.first;
+        final double existingAmount = (existingMap['amount'] as num).toDouble();
+
+        final bool isPayloadIdentical =
+            (existingAmount - tx.amount).abs() < 0.001 &&
+            existingMap['type'] == tx.type &&
+            existingMap['category'] == tx.category &&
+            existingMap['payment_mode'] == tx.paymentMode;
+
+        if (!isPayloadIdentical) {
+          debugPrint("🚨 PAYLOAD CONFLICT: Tx ${tx.transactionUuid} duplicate payload mismatch!");
+          await txn.insert('activity_logs', {
+            'id': "LOG_${DateTime.now().millisecondsSinceEpoch}",
+            'actionType': 'PAYLOAD_CONFLICT_WARNING',
+            'category': 'sales',
+            'title': 'Conflicting Financial Payload Ignored',
+            'description': 'Ignored payload overwrite for Tx ${tx.transactionUuid}',
+            'timestamp': DateTime.now().toIso8601String(),
+            'staffId': 'SYSTEM',
+            'staffName': 'Sync Engine',
+            'actorUid': tx.deviceId,
+            'actorRole': 'System',
+            'deviceName': tx.deviceId,
+            'licenseId': tx.licenseId ?? 'NONE',
+          });
+        }
+
+        // CRITICAL RETURN EARLY: Do NOT update stock, insert ledger, or enqueue outbox!
+        id = existingMap['id'] as int;
+        return;
+      }
+
+      // 2. Perform Insert & Verify Success
+      id = await txn.insert('transactions', tx.toMap(), conflictAlgorithm: ConflictAlgorithm.ignore);
+      if (id <= 0) {
+        throw Exception("SQLite Transaction Insert Failed for ${tx.transactionUuid}");
+      }
+      tx.id = id;
+
+      // 3. Process Stock Movements & Ledger in SAME Transaction
+      for (var snapshot in tx.itemSnapshots) {
+        final double delta = (tx.type == 'sale' || tx.type == 'income')
+            ? -snapshot.qty
+            : (tx.type == 'purchase' ? snapshot.qty : 0.0);
+        if (delta == 0) continue;
+
+        // Insert ledger entry first
+        final ledgerId = await txn.insert('stock_movement_ledger', {
+          'event_id': snapshot.movementUuid,
+          'transaction_uuid': tx.transactionUuid,
+          'item_id': snapshot.id,
+          'movement_type': tx.type == 'sale' ? 'SALE_DEDUCT' : 'PURCHASE_ADD',
+          'quantity_delta': delta,
+          'created_at': DateTime.now().toIso8601String(),
+          'source_device_id': tx.deviceId,
+          'license_id': tx.licenseId ?? 'NONE',
+          'is_cloud_confirmed': 0,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+
+        // Update item stock ONLY after ledger entry is verified
+        if (ledgerId > 0 && snapshot.id > 0) {
+          await txn.rawUpdate(
+            'UPDATE items SET current_stock = current_stock + ? WHERE id = ?',
+            [delta, snapshot.id],
+          );
+        }
+      }
+
+      // 4. Enqueue Outbox with STABLE Operation ID in SAME Transaction
+      final stableOpId = "OP_TX_${tx.transactionUuid}";
+      await txn.rawInsert('''
+        INSERT INTO sync_outbox (operation_id, entity_type, entity_id, action, payload, created_at, status, retry_count, license_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+        ON CONFLICT(operation_id) DO UPDATE SET
+          payload = excluded.payload,
+          created_at = excluded.created_at
+        WHERE status NOT IN ('syncing', 'synced')
+      ''', [
+        stableOpId,
+        'transactions',
+        tx.transactionUuid,
+        'INSERT',
+        jsonEncode(tx.toMap()),
+        DateTime.now().toIso8601String(),
+        'pending',
+        tx.licenseId ?? 'NONE',
+      ]);
+    });
+
+    return id;
+  }
+
+  /// Check if local record has unsynced pending changes
+  Future<bool> isRecordUnsyncedLocally(String tableName, dynamic id) async {
+    try {
+      final db = await database;
+      final result = await db.query(
+        tableName,
+        columns: ['is_synced'],
+        where: 'id = ? OR transaction_uuid = ?',
+        whereArgs: [id, id.toString()],
+        limit: 1,
+      );
+      if (result.isNotEmpty && result.first['is_synced'] == 0) {
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// Reconciles Cloud Stock Snapshot with Pending Unconfirmed Local Stock Movements
+  Future<void> reconcileCloudItemStock(int itemId, double cloudStock, Map<String, dynamic> itemData) async {
+    final db = await database;
+    try {
+      final pendingResult = await db.rawQuery('''
+        SELECT SUM(quantity_delta) as pending_delta 
+        FROM stock_movement_ledger 
+        WHERE item_id = ? AND is_cloud_confirmed = 0
+      ''', [itemId]);
+
+      final double pendingDelta = (pendingResult.first['pending_delta'] as num?)?.toDouble() ?? 0.0;
+      final double effectiveStock = cloudStock + pendingDelta;
+
+      itemData['current_stock'] = effectiveStock;
+      itemData['is_synced'] = 1;
+
+      await db.insert(
+        'items',
+        itemData,
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    } catch (e) {
+      debugPrint("Error reconciling cloud stock: $e");
+    }
   }
 
   /// Implementation of "Last Write Wins" (LWW) for Delta Sync.

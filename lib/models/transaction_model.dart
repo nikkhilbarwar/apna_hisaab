@@ -19,6 +19,7 @@ class TransactionItemSnapshot {
   final String tableNumber;
   final bool checked;
   final String itemType;
+  final String movementUuid;
 
   TransactionItemSnapshot({
     required this.id,
@@ -38,7 +39,8 @@ class TransactionItemSnapshot {
     required this.tableNumber,
     this.checked = false,
     this.itemType = 'regular',
-  });
+    String? movementUuid,
+  }) : movementUuid = movementUuid ?? "MOV_${id}_${DateTime.now().microsecondsSinceEpoch}";
 
   TransactionItemSnapshot copyWith({
     int? id,
@@ -126,6 +128,7 @@ class TransactionItemSnapshot {
       'table_number': tableNumber,
       'checked': checked,
       'item_type': itemType,
+      'movement_uuid': movementUuid,
     };
   }
 
@@ -141,8 +144,9 @@ class TransactionItemSnapshot {
       return defaultValue;
     }
 
+    final int id = int.tryParse(map['id']?.toString() ?? '0') ?? 0;
     return TransactionItemSnapshot(
-      id: int.tryParse(map['id']?.toString() ?? '0') ?? 0,
+      id: id,
       name: map['name']?.toString() ?? 'Item',
       category: map['category']?.toString() ?? 'General',
       qty: double.tryParse(map['qty']?.toString() ?? '0') ?? 0.0,
@@ -161,12 +165,15 @@ class TransactionItemSnapshot {
       tableNumber: map['table_number']?.toString() ?? '',
       checked: toBool(map['checked']),
       itemType: map['item_type']?.toString() ?? 'regular',
+      movementUuid: map['movement_uuid']?.toString(),
     );
   }
 }
 
 class TransactionModel {
   int? id;
+  String transactionUuid;
+  String deviceId;
   int? itemId;
   String type;
   String category;
@@ -190,6 +197,8 @@ class TransactionModel {
 
   TransactionModel({
     this.id,
+    String? transactionUuid,
+    String? deviceId,
     this.itemId,
     required this.type,
     required this.category,
@@ -211,7 +220,9 @@ class TransactionModel {
     this.updatedAt,
     this.licenseId,
     List<TransactionItemSnapshot>? itemSnapshots,
-  }) : _manualSnapshots = itemSnapshots;
+  })  : transactionUuid = transactionUuid ?? "TX_${DateTime.now().microsecondsSinceEpoch}",
+        deviceId = deviceId ?? "DEV_LOCAL",
+        _manualSnapshots = itemSnapshots;
 
   final List<TransactionItemSnapshot>? _manualSnapshots;
 
@@ -344,6 +355,8 @@ class TransactionModel {
   Map<String, dynamic> toMap() {
     return {
       if (id != null) 'id': id,
+      'transaction_uuid': transactionUuid,
+      'device_id': deviceId,
       if (itemId != null) 'item_id': itemId,
       'type': type,
       'category': category,
@@ -392,8 +405,14 @@ class TransactionModel {
       return double.tryParse(value.toString()) ?? defaultValue;
     }
 
+    final int? id = parseInt(map['id']);
+    final String txUuid = map['transaction_uuid']?.toString() ??
+        (id != null ? "tx_legacy_${id}_${parsedDate.millisecondsSinceEpoch}" : "TX_${DateTime.now().microsecondsSinceEpoch}");
+
     return TransactionModel(
-      id: parseInt(map['id']),
+      id: id,
+      transactionUuid: txUuid,
+      deviceId: map['device_id']?.toString() ?? "DEV_LOCAL",
       itemId: parseInt(map['item_id']),
       type: map['type']?.toString() ?? 'sale',
       category: map['category']?.toString() ?? 'General',

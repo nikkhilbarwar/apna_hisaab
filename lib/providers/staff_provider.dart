@@ -5,6 +5,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:apna_hisaab/models/staff_model.dart';
 import 'package:apna_hisaab/core/database/database_helper.dart';
 import 'package:apna_hisaab/services/firebase_service.dart';
+import 'package:apna_hisaab/core/sync/central_sync_engine.dart';
 
 class StaffProvider with ChangeNotifier {
   List<StaffModel> _staffList = [];
@@ -26,6 +27,11 @@ class StaffProvider with ChangeNotifier {
   StaffProvider() {
     fetchStaff();
     _setupConnectivityListener();
+    CentralSyncEngine.instance.addChangeListener((entityType) async {
+      if (entityType == 'staff' || entityType == 'staff_leave' || entityType == 'staff_advance' || entityType == 'shift_history') {
+        await fetchStaff();
+      }
+    });
   }
 
   void _setupConnectivityListener() {

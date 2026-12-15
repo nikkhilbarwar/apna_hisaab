@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:apna_hisaab/models/purchase_reminder_model.dart';
 import 'package:apna_hisaab/core/database/database_helper.dart';
+import 'package:apna_hisaab/core/sync/central_sync_engine.dart';
 
 class PurchaseReminderProvider with ChangeNotifier {
   List<PurchaseReminderModel> _reminders = [];
@@ -11,6 +12,11 @@ class PurchaseReminderProvider with ChangeNotifier {
 
   PurchaseReminderProvider() {
     fetchReminders();
+    CentralSyncEngine.instance.addChangeListener((entityType) async {
+      if (entityType == 'purchase_reminders' || entityType == 'reminders') {
+        await fetchReminders();
+      }
+    });
   }
 
   Future<void> fetchReminders() async {

@@ -99,16 +99,72 @@ class _CompanionLoginScreenState extends State<CompanionLoginScreen> {
     try {
       await LicenseService.ensureAuth();
 
-      // Fetch staff document from Cloud Firestore
+      // Fetch staff document from Cloud Firestore with multi-fallback search
       final docRef = FirebaseFirestore.instance
           .collection('licenses')
           .doc(licenseKey)
           .collection('staff')
           .doc(staffIdStr);
 
-      final doc = await docRef.get();
+      DocumentSnapshot<Map<String, dynamic>>? doc = await docRef.get();
 
+      // Fallback 1: Query by integer 'id' field
       if (!doc.exists) {
+        final intId = int.tryParse(staffIdStr);
+        if (intId != null) {
+          final snap = await FirebaseFirestore.instance
+              .collection('licenses')
+              .doc(licenseKey)
+              .collection('staff')
+              .where('id', isEqualTo: intId)
+              .limit(1)
+              .get();
+          if (snap.docs.isNotEmpty) doc = snap.docs.first;
+        }
+      }
+
+      // Fallback 2: Query by 'staff_code' or 'staffCode'
+      if (!doc.exists && staffCode.isNotEmpty) {
+        var snap = await FirebaseFirestore.instance
+            .collection('licenses')
+            .doc(licenseKey)
+            .collection('staff')
+            .where('staff_code', isEqualTo: staffCode)
+            .limit(1)
+            .get();
+        if (snap.docs.isNotEmpty) {
+          doc = snap.docs.first;
+        } else {
+          snap = await FirebaseFirestore.instance
+              .collection('licenses')
+              .doc(licenseKey)
+              .collection('staff')
+              .where('staffCode', isEqualTo: staffCode)
+              .limit(1)
+              .get();
+          if (snap.docs.isNotEmpty) doc = snap.docs.first;
+        }
+      }
+
+      // Fallback 3: Query all staff docs under this license
+      if (!doc.exists) {
+        final allSnap = await FirebaseFirestore.instance
+            .collection('licenses')
+            .doc(licenseKey)
+            .collection('staff')
+            .get();
+        for (var d in allSnap.docs) {
+          final map = d.data();
+          final String dId = map['id']?.toString() ?? d.id;
+          final String dCode = map['staff_code']?.toString() ?? map['staffCode']?.toString() ?? '';
+          if (dId == staffIdStr || (staffCode.isNotEmpty && dCode == staffCode)) {
+            doc = d;
+            break;
+          }
+        }
+      }
+
+      if (doc == null || !doc.exists) {
         setState(() {
           _isProcessing = false;
           _statusText = null;
@@ -167,10 +223,15 @@ class _CompanionLoginScreenState extends State<CompanionLoginScreen> {
         _statusText = null;
       });
       if (mounted) {
+        String errorMsg = e.toString();
+        if (errorMsg.contains('permission-denied')) {
+          errorMsg = 'Firestore Permission Denied: Enable Anonymous Auth in Firebase Console & Publish updated Firestore Rules.';
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Staff QR Login Error: $e'),
+            content: Text('Staff QR Login Error: $errorMsg'),
             backgroundColor: Colors.red,
+            duration: const Duration(seconds: 5),
           ),
         );
       }
