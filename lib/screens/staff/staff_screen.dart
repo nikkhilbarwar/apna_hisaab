@@ -1228,77 +1228,19 @@ class _StaffScreenState extends State<StaffScreen> {
 
     return Scaffold(
       backgroundColor: profileProvider.scaffoldColor,
-      body: CustomScrollView(
-        controller: _scrollController,
-        slivers: [
-          // 1. Top Bar
-          SliverToBoxAdapter(
-            child: SafeArea(
-              bottom: false,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 14.0),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(Icons.people_outline_rounded, color: themeColor, size: 28),
-                        const SizedBox(width: 10),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Apna Hisaab',
-                              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: themeColor, letterSpacing: -0.3),
-                            ),
-                            const SizedBox(height: 1),
-                            Text('Staff & Payroll Management', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: profileProvider.secondaryTextColor)),
-                          ],
-                        ),
-                      ],
-                    ),
-                    Row(
-                      children: [
-                        Stack(
-                          children: [
-                            IconButton(
-                              icon: Icon(Icons.notifications_none_rounded, size: 24, color: profileProvider.textColor),
-                              onPressed: () => _showStaffNotificationsSheet(context, allActiveStaff, profileProvider),
-                            ),
-                            if (hasNotifications)
-                              Positioned(
-                                right: 8,
-                                top: 8,
-                                child: Container(
-                                  width: 8,
-                                  height: 8,
-                                  decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
-                                ),
-                              ),
-                          ],
-                        ),
-                        const SizedBox(width: 4),
-                        ElevatedButton.icon(
-                          onPressed: () => _showAddEditStaffSheet(context, null),
-                          icon: const Icon(Icons.add, size: 18),
-                          label: const Text('Add Staff', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: themeColor,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                            elevation: 2,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            // FIXED PINNED TOP HEADER & LOCATION BAR
+            _buildTopHeader(profileProvider, staffProvider, themeColor, hasNotifications, allActiveStaff),
+            _buildLocationAndLicenseBar(profileProvider),
 
-          // 2. Search & Filter Bar
+            Expanded(
+              child: CustomScrollView(
+                controller: _scrollController,
+                slivers: [
+                  // 2. Search & Filter Bar
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20.0),
@@ -1620,6 +1562,130 @@ class _StaffScreenState extends State<StaffScreen> {
               ),
             ),
           const SliverToBoxAdapter(child: SizedBox(height: 80)),
+        ],
+      ),
+    ),
+  ],
+),
+),
+);
+  }
+
+  Widget _buildTopHeader(
+    ProfileProvider profileProvider,
+    StaffProvider staffProvider,
+    Color themeColor,
+    bool hasNotifications,
+    List<StaffModel> allActiveStaff,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 12.0),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.people_outline_rounded, color: themeColor, size: 28),
+              const SizedBox(width: 10),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Apna Hisaab',
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: themeColor, letterSpacing: -0.3),
+                  ),
+                  const SizedBox(height: 1),
+                  Text('Staff & Payroll Management', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: profileProvider.secondaryTextColor)),
+                ],
+              ),
+            ],
+          ),
+          Row(
+            children: [
+              Stack(
+                children: [
+                  IconButton(
+                    icon: Icon(Icons.notifications_none_rounded, size: 24, color: profileProvider.textColor),
+                    onPressed: () => _showStaffNotificationsSheet(context, allActiveStaff, profileProvider),
+                  ),
+                  if (hasNotifications)
+                    Positioned(
+                      right: 8,
+                      top: 8,
+                      child: Container(
+                        width: 8,
+                        height: 8,
+                        decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(width: 4),
+              ElevatedButton.icon(
+                onPressed: () => _showAddEditStaffSheet(context, null),
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('Add Staff', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: themeColor,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                  elevation: 2,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLocationAndLicenseBar(ProfileProvider profile) {
+    final String address = profile.address.isNotEmpty ? profile.address : 'Main Street Food Cart';
+
+    String statusText = "Active";
+    Color statusColor = Colors.green.shade700;
+
+    if (!profile.isLifetime && profile.expiryDate != null) {
+      final daysLeft = profile.expiryDate!.difference(DateTime.now()).inDays;
+      if (daysLeft <= 0) {
+        statusText = "Expired";
+        statusColor = Colors.red;
+      } else if (daysLeft <= 10) {
+        statusText = "$daysLeft Days Left";
+        statusColor = Colors.red.shade700;
+      } else if (daysLeft <= 30) {
+        statusText = "Expiring Soon";
+        statusColor = Colors.orange.shade800;
+      }
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2.0),
+            child: Icon(Icons.location_on_outlined, size: 14, color: profile.secondaryTextColor),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: RichText(
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              text: TextSpan(
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: profile.secondaryTextColor),
+                children: [
+                  TextSpan(text: "$address "),
+                  TextSpan(
+                    text: "($statusText)",
+                    style: TextStyle(fontWeight: FontWeight.bold, color: statusColor),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ],
       ),
     );

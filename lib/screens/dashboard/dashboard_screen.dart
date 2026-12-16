@@ -3,8 +3,10 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:apna_hisaab/core/widgets/app_bottom_sheet.dart';
 import 'package:apna_hisaab/models/category_model.dart';
+import 'package:apna_hisaab/providers/category_provider.dart';
 import 'package:apna_hisaab/providers/staff_auth_provider.dart';
 import 'package:apna_hisaab/providers/staff_provider.dart';
 import 'package:apna_hisaab/providers/transaction_provider.dart';
@@ -247,6 +249,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final staffProvider = Provider.of<StaffProvider>(context);
     final reminderProvider = Provider.of<PurchaseReminderProvider>(context);
     final syncProvider = Provider.of<SyncProvider>(context);
+    final catProvider = Provider.of<CategoryProvider>(context);
+    final staffAuth = Provider.of<StaffAuthProvider>(context);
 
     final isSelectionMode = _selectedIds.isNotEmpty;
     final themeColor = profileProvider.themeColor;
@@ -343,13 +347,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
       },
       child: Scaffold(
         backgroundColor: profileProvider.scaffoldColor,
-        body: Column(
-          children: [
-            // Fixed Top Selection Mode Banner (Pinned at top, doesn't scroll away)
-            if (isSelectionMode)
-              SafeArea(
-                bottom: false,
-                child: Container(
+        body: SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              // FIXED PINNED TOP HEADER & LOCATION BAR (STABLE, DOES NOT SCROLL AWAY)
+              _buildTopHeader(profileProvider, catProvider, staffAuth, themeColor),
+              _buildLocationAndLicenseBar(profileProvider),
+
+              // Fixed Top Selection Mode Banner
+              if (isSelectionMode)
+                Container(
                   margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   decoration: BoxDecoration(
@@ -431,32 +439,34 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ],
                   ),
                 ),
-              ),
 
             // Main Scrollable Dashboard Content
             Expanded(
               child: RefreshIndicator(
                 onRefresh: () async {
                   try {
-                    // 1. Instant local refetch from SQLite (< 200ms)
+                    debugPrint("🔄 PULL-TO-REFRESH: Triggered on Dashboard...");
+                    final catProvider = Provider.of<CategoryProvider>(context, listen: false);
+
+                    // 1. Outbox Queue Flush (Push local pending operations)
+                    CentralSyncEngine.instance.processOutboxQueue();
+
+                    // 2. High-speed Delta Pull from Cloud Firestore into local SQLite
+                    try {
+                      await syncProvider.syncCloudToLocalSilently(context: context).timeout(const Duration(seconds: 3));
+                    } catch (_) {}
+
+                    // 3. Re-fetch all local providers from SQLite to update state
                     await Future.wait([
                       txProvider.fetchTransactions(),
                       itemProvider.fetchItems(),
                       staffProvider.fetchStaff(),
                       reminderProvider.fetchReminders(),
+                      catProvider.fetchCategories(),
                     ]);
 
-                    // 2. Trigger fast outbox queue flush & cloud sync (bounded to 2.5s)
-                    await Future.any([
-                      CentralSyncEngine.instance.processOutboxQueue(),
-                      syncProvider.syncAllToCloudSilently(),
-                      Future.delayed(const Duration(milliseconds: 2500)),
-                    ]);
-
-                    // 3. Final refresh to update UI state
+                    // 4. Force UI State Re-render
                     if (mounted) {
-                      await txProvider.fetchTransactions();
-                      await itemProvider.fetchItems();
                       setState(() {});
                     }
                   } catch (e) {
@@ -466,223 +476,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 child: CustomScrollView(
                   physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
                   slivers: [
-                    // 1. Top Header (Business Logo + Name + Location Pill + Cloud Icon + Bell & Profile Avatar)Bell & Profile Avatar)
-              SliverToBoxAdapter(
-                child: SafeArea(
-                  bottom: false,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Row(
-                            children: [
-                              // Business Logo Container
-                              Container(
-                                width: 44,
-                                height: 44,
-                                padding: const EdgeInsets.all(4),
-                                decoration: BoxDecoration(
-                                  color: themeColor.withValues(alpha: 0.1),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(22),
-                                  child: (profileProvider.logoPath.isNotEmpty && File(profileProvider.logoPath).existsSync())
-                                      ? Image.file(File(profileProvider.logoPath), fit: BoxFit.cover)
-                                      : Image.asset(
-                                          'assets/app_image/foodcart.png',
-                                          fit: BoxFit.contain,
-                                          errorBuilder: (_, __, ___) => Icon(
-                                            Icons.storefront_rounded,
-                                            color: themeColor,
-                                            size: 24,
-                                          ),
-                                        ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Flexible(
-                                          child: Text(
-                                            'Apna Hisaab',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 17,
-                                              fontWeight: FontWeight.w900,
-                                              color: profileProvider.textColor,
-                                              letterSpacing: -0.3,
-                                            ),
-                                          ),
-                                        ),
-                                        if (profileProvider.isSysAdmin) ...[
-                                          const SizedBox(width: 4),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                                            decoration: BoxDecoration(
-                                              color: Colors.purple.withValues(alpha: 0.15),
-                                              borderRadius: BorderRadius.circular(6),
-                                            ),
-                                            child: const Icon(Icons.admin_panel_settings,size: 20,),
-                                          ),
-                                        ],
-                                      ],
-                                    ),
-                                    Text(
-                                      profileProvider.businessName.isNotEmpty
-                                          ? profileProvider.businessName
-                                          : 'My Business',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                        color: profileProvider.secondaryTextColor,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-
-                        Row(
-                          children: [
-                            // Compact Cloud Sync Icon
-                            _buildCloudSyncIconButton(syncProvider, profileProvider),
-                            const SizedBox(width: 4),
-
-                            // Real-Time Notification Bell
-                            Stack(
-                              children: [
-                                IconButton(
-                                  icon: Icon(
-                                    Icons.notifications_none_rounded,
-                                    size: 24,
-                                    color: profileProvider.textColor,
-                                  ),
-                                  onPressed: () => _showUnifiedNotificationsSheet(
-                                    context,
-                                    txProvider,
-                                    itemProvider,
-                                    reminderProvider,
-                                    staffProvider,
-                                    profileProvider,
-                                  ),
-                                ),
-                                if (lowStockItemsCount > 0 ||
-                                    pendingRemindersCount > 0 ||
-                                    txProvider.pendingTransactions.any((t) => t.date.isBefore(DateTime.now().subtract(const Duration(minutes: 15)))))
-                                  Positioned(
-                                    right: 8,
-                                    top: 8,
-                                    child: Container(
-                                      width: 8,
-                                      height: 8,
-                                      decoration: const BoxDecoration(
-                                        color: Colors.red,
-                                        shape: BoxShape.circle,
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                            const SizedBox(width: 4),
-
-                            // Admin Panel Icon (if Admin/SysAdmin)
-                            if (profileProvider.isSysAdmin || profileProvider.adminRole != 'user') ...[
-                              IconButton(
-                                icon: const Icon(
-                                  Icons.admin_panel_settings_rounded,
-                                  size: 22,
-                                  color: Colors.purple,
-                                ),
-                                tooltip: 'Admin Console',
-                                onPressed: () {
-                                  Navigator.push(
-                                    context,
-                                    MaterialPageRoute(builder: (c) => const AdminPanelScreen()),
-                                  );
-                                },
-                              ),
-                              const SizedBox(width: 2),
-                            ],
-
-                            // User Profile Avatar (Dynamic Photo / Google Avatar / Initials)
-                            InkWell(
-                              onTap: () {
-                                Navigator.push(
-                                  context,
-                                  MaterialPageRoute(builder: (c) => const ProfileScreen()),
-                                );
-                              },
-                              borderRadius: BorderRadius.circular(18),
-                              child: Container(
-                                width: 34,
-                                height: 34,
-                                decoration: BoxDecoration(
-                                  color: themeColor.withValues(alpha: 0.15),
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: themeColor.withValues(alpha: 0.3),
-                                    width: 1.5,
-                                  ),
-                                ),
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(17),
-                                  child: _buildDynamicUserAvatar(profileProvider, Provider.of<StaffAuthProvider>(context, listen: false)),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-
-              // Location Pill Sub-Header
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 2.0),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2.0),
-                        child: Icon(Icons.location_on_outlined, size: 14, color: profileProvider.secondaryTextColor),
-                      ),
-                      const SizedBox(width: 4),
-                      Expanded(
-                        child: Text(
-                          profileProvider.address.isNotEmpty
-                              ? "${profileProvider.address} (Active)"
-                              : "Main Street Food Cart (Active)",
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                            color: profileProvider.secondaryTextColor,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
 
               // Dynamic Date & Shift Bar
               SliverToBoxAdapter(
@@ -860,6 +653,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     children: [
                       GestureDetector(
                         onTap: () {
+                          if (profileProvider.isLicenseExpired) {
+                            _showLicenseExpiredDialog(context, profileProvider);
+                            return;
+                          }
                           if (Provider.of<StaffAuthProvider>(context, listen: false).hasPermission('can_sale')) {
                             Navigator.push(
                               context,
@@ -930,6 +727,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
                       GestureDetector(
                         onTap: () {
+                          if (profileProvider.isLicenseExpired) {
+                            _showLicenseExpiredDialog(context, profileProvider);
+                            return;
+                          }
                           Navigator.push(
                             context,
                             MaterialPageRoute(builder: (c) => const EntryScreen(initialType: 'purchase')),
@@ -1298,6 +1099,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     ],
   ),
 ),
+),
 );
   }
 
@@ -1394,7 +1196,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   )
                 else
                   ...pendingList.map((txItem) {
-                    final isExpanded = _expandedOrderId == txItem.id || pendingList.length == 1;
+                    final isExpanded = _expandedOrderId == txItem.id ||
+                        (_expandedOrderId == null && txItem == pendingList.first);
                     final snapshots = txItem.itemSnapshots;
                     final firstItemName = snapshots.isNotEmpty ? snapshots.first.name : "Order";
                     final formattedBillNum = getFormattedBillNumber(txItem, allMasterTxs);
@@ -2712,6 +2515,276 @@ class _DashboardScreenState extends State<DashboardScreen> {
             },
           );
         },
+      ),
+    );
+  }
+
+  void _showLicenseExpiredDialog(BuildContext context, ProfileProvider profile) {
+    AppBottomSheet.show(
+      context: context,
+      profile: profile,
+      title: "Store License Expired",
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.red.withValues(alpha: 0.1),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(Icons.lock_clock_outlined, color: Colors.red, size: 44),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            "Your Store License Key Has Expired",
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: profile.textColor,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            "Creating new sales, bills, and purchase stock entries is currently blocked. Please renew your subscription license key or contact support to reactivate your store.",
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 12,
+              color: profile.secondaryTextColor,
+              height: 1.4,
+            ),
+          ),
+          const SizedBox(height: 24),
+          ElevatedButton.icon(
+            onPressed: () async {
+              Navigator.pop(context);
+              final uri = Uri.parse("https://wa.me/919992256959");
+              if (await canLaunchUrl(uri)) await launchUrl(uri);
+            },
+            icon: const Icon(Icons.support_agent_rounded, color: Colors.white),
+            label: const Text("CONTACT SUPPORT TO RENEW", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(double.infinity, 50),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTopHeader(
+    ProfileProvider profileProvider,
+    CategoryProvider catProvider,
+    StaffAuthProvider staffAuth,
+    Color themeColor,
+  ) {
+    final reminderProvider = Provider.of<PurchaseReminderProvider>(context, listen: false);
+    final txProvider = Provider.of<TransactionProvider>(context, listen: false);
+    final itemProvider = Provider.of<ItemProvider>(context, listen: false);
+    final staffProvider = Provider.of<StaffProvider>(context, listen: false);
+    final syncProvider = Provider.of<SyncProvider>(context, listen: false);
+
+    final int lowStockItemsCount = itemProvider.pendingAlertItems.length;
+    final int pendingRemindersCount = reminderProvider.reminders.where((r) => r.status == 'pending').length;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Expanded(
+            child: Row(
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: themeColor.withValues(alpha: 0.1),
+                    shape: BoxShape.circle,
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(22),
+                    child: (profileProvider.logoPath.isNotEmpty && File(profileProvider.logoPath).existsSync())
+                        ? Image.file(File(profileProvider.logoPath), fit: BoxFit.cover)
+                        : Image.asset(
+                            'assets/app_image/foodcart.png',
+                            fit: BoxFit.contain,
+                            errorBuilder: (_, __, ___) => Icon(Icons.storefront_rounded, color: themeColor, size: 24),
+                          ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              'Apna Hisaab',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w900,
+                                color: profileProvider.textColor,
+                                letterSpacing: -0.3,
+                              ),
+                            ),
+                          ),
+                          if (profileProvider.isSysAdmin) ...[
+                            const SizedBox(width: 4),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Colors.purple.withValues(alpha: 0.15),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: const Icon(Icons.admin_panel_settings, size: 16, color: Colors.purple),
+                            ),
+                          ],
+                        ],
+                      ),
+                      Text(
+                        profileProvider.businessName.isNotEmpty ? profileProvider.businessName : 'My Business',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: profileProvider.secondaryTextColor),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _buildCloudSyncIconButton(syncProvider, profileProvider),
+              const SizedBox(width: 4),
+
+              Stack(
+                children: [
+                  IconButton(
+                    icon: Icon(Icons.notifications_none_rounded, size: 24, color: profileProvider.textColor),
+                    onPressed: () => _showUnifiedNotificationsSheet(
+                      context,
+                      txProvider,
+                      itemProvider,
+                      reminderProvider,
+                      staffProvider,
+                      profileProvider,
+                    ),
+                  ),
+                  if (lowStockItemsCount > 0 ||
+                      pendingRemindersCount > 0 ||
+                      txProvider.pendingTransactions.any((t) => t.date.isBefore(DateTime.now().subtract(const Duration(minutes: 15)))))
+                    Positioned(
+                      right: 8,
+                      top: 8,
+                      child: Container(
+                        width: 8,
+                        height: 8,
+                        decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(width: 4),
+
+              if (profileProvider.isSysAdmin || profileProvider.adminRole != 'user') ...[
+                IconButton(
+                  icon: const Icon(Icons.admin_panel_settings_rounded, size: 22, color: Colors.purple),
+                  tooltip: 'Admin Console',
+                  onPressed: () {
+                    Navigator.push(context, MaterialPageRoute(builder: (c) => const AdminPanelScreen()));
+                  },
+                ),
+                const SizedBox(width: 2),
+              ],
+
+              InkWell(
+                onTap: () {
+                  Navigator.push(context, MaterialPageRoute(builder: (c) => const ProfileScreen()));
+                },
+                borderRadius: BorderRadius.circular(18),
+                child: Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: themeColor.withValues(alpha: 0.15),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: themeColor.withValues(alpha: 0.3), width: 1.5),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(17),
+                    child: _buildDynamicUserAvatar(profileProvider, Provider.of<StaffAuthProvider>(context, listen: false)),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLocationAndLicenseBar(ProfileProvider profile) {
+    final String address = profile.address.isNotEmpty ? profile.address : 'Main Street Food Cart';
+
+    String statusText = "Active";
+    Color statusColor = Colors.green.shade700;
+
+    if (!profile.isLifetime && profile.expiryDate != null) {
+      final daysLeft = profile.expiryDate!.difference(DateTime.now()).inDays;
+      if (daysLeft <= 0) {
+        statusText = "Expired";
+        statusColor = Colors.red;
+      } else if (daysLeft <= 10) {
+        statusText = "$daysLeft Days Left";
+        statusColor = Colors.red.shade700;
+      } else if (daysLeft <= 30) {
+        statusText = "Expiring Soon";
+        statusColor = Colors.orange.shade800;
+      }
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2.0),
+            child: Icon(Icons.location_on_outlined, size: 14, color: profile.secondaryTextColor),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: RichText(
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              text: TextSpan(
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: profile.secondaryTextColor),
+                children: [
+                  TextSpan(text: "$address "),
+                  TextSpan(
+                    text: "($statusText)",
+                    style: TextStyle(fontWeight: FontWeight.bold, color: statusColor),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

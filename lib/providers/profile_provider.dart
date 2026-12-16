@@ -106,6 +106,11 @@ class ProfileProvider with ChangeNotifier {
     return uid ?? 'NONE';
   }
   bool get isLifetime => _isLifetime;
+  bool get isLicenseExpired {
+    if (_isLifetime) return false;
+    if (_expiryDate == null) return false;
+    return _expiryDate!.isBefore(DateTime.now());
+  }
   double get amountPaid => _amountPaid;
   String get planType => _planType;
   String get licenseBusinessName => _licenseBusinessName;
