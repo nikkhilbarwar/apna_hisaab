@@ -119,19 +119,21 @@ class FirebaseService {
   }
 
   Future<void> syncProfile(Map<String, dynamic> profileData) async {
-    // 1. Save to the active path (License or User)
-    await _profileDoc().set(profileData, SetOptions(merge: true));
+    try {
+      // 1. Save to active path (License or User) with 2s timeout
+      await _profileDoc().set(profileData, SetOptions(merge: true)).timeout(const Duration(seconds: 2));
 
-    // 2. DISCOVERY FIX: Always save a copy to the User path if we are in License mode
-    // This allows a fresh install to find the license key via fetchProfileFromUserPath()
-    if (activeLicenseKey != 'NONE' && _uid != null) {
-      await _firestore.collection('users').doc(_uid).collection('profile').doc('business_info').set({
-        'license_key': activeLicenseKey,
-        'updated_at': FieldValue.serverTimestamp(),
-        'email': profileData['email'],
-        'business_name': profileData['business_name'],
-      }, SetOptions(merge: true));
-      debugPrint("☁️ FIREBASE: Discovery profile updated for License: $activeLicenseKey");
+      // 2. DISCOVERY FIX: Always save a copy to the User path if we are in License mode
+      if (activeLicenseKey != 'NONE' && _uid != null) {
+        await _firestore.collection('users').doc(_uid).collection('profile').doc('business_info').set({
+          'license_key': activeLicenseKey,
+          'updated_at': FieldValue.serverTimestamp(),
+          'email': profileData['email'],
+          'business_name': profileData['business_name'],
+        }, SetOptions(merge: true)).timeout(const Duration(seconds: 2));
+      }
+    } catch (e) {
+      debugPrint("⚠️ FIREBASE: syncProfile skipped/error: $e");
     }
   }
 

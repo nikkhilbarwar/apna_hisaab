@@ -7,6 +7,7 @@ import 'package:apna_hisaab/core/widgets/app_bottom_sheet.dart';
 import 'package:apna_hisaab/providers/profile_provider.dart';
 import 'package:apna_hisaab/providers/sync_provider.dart';
 import 'package:apna_hisaab/providers/transaction_provider.dart';
+import 'package:apna_hisaab/providers/item_provider.dart';
 import 'package:apna_hisaab/providers/staff_auth_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:apna_hisaab/services/license_service.dart';
@@ -31,40 +32,37 @@ class _AuthWrapperState extends State<AuthWrapper> {
     if (_isCurrentlyRestoring || _hasCheckedRestore) return;
 
     try {
-      final txProvider = Provider.of<TransactionProvider>(
-        context,
-        listen: false,
-      );
+      final txProvider = Provider.of<TransactionProvider>(context, listen: false);
+      final itemProvider = Provider.of<ItemProvider>(context, listen: false);
       final syncProvider = Provider.of<SyncProvider>(context, listen: false);
 
-      // Check if local database is essentially empty
       await txProvider.fetchTransactions();
+      await itemProvider.fetchItems();
 
-      if (txProvider.transactions.isEmpty) {
-        debugPrint("AuthWrapper: Local DB empty, attempting 5s auto-restore...");
+      // Only trigger auto-restore on fresh install if ALL local tables are completely empty
+      final bool isDbEmpty = txProvider.transactions.isEmpty &&
+          txProvider.pendingTransactions.isEmpty &&
+          itemProvider.allItems.isEmpty;
+
+      if (isDbEmpty) {
+        debugPrint("AuthWrapper: Local DB empty, attempting auto-restore...");
 
         if (mounted) setState(() => _isCurrentlyRestoring = true);
 
-        // Try to restore with a 5 second timeout
         bool success = false;
         try {
           success = await Future.any([
             syncProvider.fullRestoreFromServer(context),
-            Future.delayed(const Duration(seconds: 5)).then((_) => throw TimeoutException("Restore too slow")),
+            Future.delayed(const Duration(seconds: 4)).then((_) => false),
           ]);
         } catch (e) {
           debugPrint("AuthWrapper: Restore timeout or error: $e");
-          if (mounted) {
-            _showSlowRestoreDialog(context);
-          }
         }
 
-        if (success) {
+        if (success && mounted) {
           debugPrint("AuthWrapper: Auto-Restore Success.");
           await txProvider.fetchTransactions();
-          if (mounted) {
-            Provider.of<ProfileProvider>(context, listen: false).loadProfile();
-          }
+          await itemProvider.fetchItems();
         }
 
         if (mounted) {

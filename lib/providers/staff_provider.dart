@@ -6,6 +6,7 @@ import 'package:apna_hisaab/models/staff_model.dart';
 import 'package:apna_hisaab/core/database/database_helper.dart';
 import 'package:apna_hisaab/services/firebase_service.dart';
 import 'package:apna_hisaab/core/sync/central_sync_engine.dart';
+import 'package:apna_hisaab/core/sync/outbox_repository.dart';
 
 class StaffProvider with ChangeNotifier {
   List<StaffModel> _staffList = [];
@@ -107,8 +108,16 @@ class StaffProvider with ChangeNotifier {
         // Add Full Leave (1.0)
         final leave = StaffLeaveModel(staffId: staffId, date: date, type: 1.0);
         int id = await db.insert('staff_leave', leave.toMap());
+        leave.id = id;
+        
+        await OutboxRepository.instance.enqueue(
+          entityType: 'staff_leave',
+          entityId: id.toString(),
+          action: 'INSERT',
+          payload: leave.toMap(),
+        );
         try {
-          await _firebaseService.syncStaffLeave(leave..id = id);
+          await _firebaseService.syncStaffLeave(leave);
           await DatabaseHelper.instance.updateSyncStatus('staff_leave', id, 1);
         } catch (e) {
           debugPrint("Leave Sync Error: $e");
@@ -121,6 +130,12 @@ class StaffProvider with ChangeNotifier {
           // Switch to Half Day (0.5)
           await db.update('staff_leave', {'type': 0.5, 'is_synced': 0}, where: 'id = ?', whereArgs: [leaveId]);
           final updatedLeave = StaffLeaveModel.fromMap({...existing.first, 'type': 0.5});
+          await OutboxRepository.instance.enqueue(
+            entityType: 'staff_leave',
+            entityId: leaveId.toString(),
+            action: 'UPDATE',
+            payload: updatedLeave.toMap(),
+          );
           try {
             await _firebaseService.syncStaffLeave(updatedLeave);
             await DatabaseHelper.instance.updateSyncStatus('staff_leave', leaveId, 1);
@@ -128,11 +143,22 @@ class StaffProvider with ChangeNotifier {
             debugPrint("Leave Update Sync Error: $e");
           }
         } else {
-          // Remove Leave (Work Day)
+          // Remove Leave (Present / Work Day)
           await db.delete('staff_leave', where: 'id = ?', whereArgs: [leaveId]);
-          await _firebaseService.deleteStaffLeave(leaveId);
+          await OutboxRepository.instance.enqueue(
+            entityType: 'staff_leave',
+            entityId: leaveId.toString(),
+            action: 'DELETE',
+            payload: {'id': leaveId, 'is_deleted': 1},
+          );
+          try {
+            await _firebaseService.deleteStaffLeave(leaveId);
+          } catch (e) {
+            debugPrint("Leave Delete Sync Error: $e");
+          }
         }
       }
+      CentralSyncEngine.instance.processOutboxQueue();
       await fetchStaff();
     } catch (e) {
       debugPrint("Error toggling leave: $e");
@@ -217,7 +243,19 @@ class StaffProvider with ChangeNotifier {
       staff.role = staff.role.trim();
       staff.isSynced = 0;
       double initialAdvance = staff.advance;
-      staff.advance = 0; 
+      staff.advance = 0;
+
+      // Auto-generate staff code if empty or STF_
+      if (staff.staffCode.trim().isEmpty || staff.staffCode.startsWith('STF_')) {
+        int nextNum = 101 + _staffList.length;
+        staff.staffCode = "STF-$nextNum";
+      }
+
+      // Auto-generate 4-digit PIN if empty
+      if (staff.loginPin.trim().isEmpty) {
+        int nextPin = 1234 + (_staffList.length * 11);
+        staff.loginPin = nextPin.toString();
+      }
 
       // 1. Insert to local DB to get ID
       int id = await DatabaseHelper.instance.insertStaff(staff);

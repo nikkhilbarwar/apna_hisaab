@@ -32,6 +32,8 @@ import 'package:apna_hisaab/screens/profile/printer_settings_screen.dart';
 import 'package:apna_hisaab/screens/profile/widgets/business_card.dart';
 import 'package:apna_hisaab/screens/profile/widgets/profile_action_card.dart';
 
+import '../../core/sync/central_sync_engine.dart';
+
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -1235,55 +1237,106 @@ class _ProfileScreenState extends State<ProfileScreen> {
         : "Never Synced";
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       decoration: BoxDecoration(
         color: profile.themeColor.withValues(alpha: 0.05),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: profile.themeColor.withValues(alpha: 0.1)),
       ),
-      child: Row(
+      child: Column(
         children: [
-          Icon(Icons.history_rounded, color: profile.themeColor, size: 20),
-          const SizedBox(width: 12),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          Row(
             children: [
-              Text(
-                "Last Cloud Sync",
-                style: TextStyle(
-                  color: profile.secondaryTextColor,
-                  fontSize: 10,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              Text(
-                lastSync,
-                style: TextStyle(
-                  color: profile.textColor,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w900,
-                ),
+              Icon(Icons.history_rounded, color: profile.themeColor, size: 20),
+              const SizedBox(width: 12),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Last Cloud Sync",
+                    style: TextStyle(
+                      color: profile.secondaryTextColor,
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  Text(
+                    lastSync,
+                    style: TextStyle(
+                      color: profile.textColor,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
-          const Spacer(),
-          TextButton(
-            onPressed: syncProvider.isSyncing 
-              ? null 
-              : () => syncProvider.manualSyncToCloud(context),
-            style: TextButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            child: Text(
-              "SYNC NOW",
-              style: TextStyle(
-                color: profile.themeColor,
-                fontWeight: FontWeight.w900,
-                fontSize: 11,
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: syncProvider.isSyncing
+                      ? null
+                      : () async {
+                          final success = await syncProvider.manualSyncToCloud(context);
+                          if (success && mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text("✅ Cloud Backup Completed Successfully!"),
+                                backgroundColor: Colors.green,
+                              ),
+                            );
+                          }
+                        },
+                  icon: const Icon(Icons.cloud_upload_rounded, size: 15),
+                  label: const Text("BACKUP TO CLOUD", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 10)),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: profile.themeColor,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
               ),
-            ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: syncProvider.isSyncing
+                      ? null
+                      : () async {
+                          final confirmed = await AppBottomSheet.showAction(
+                            context: context,
+                            profile: profile,
+                            title: "Restore Cloud Data?",
+                            message: "This will download and restore all sales, inventory, staff, and settings from Cloud Firestore into your local database.",
+                            confirmLabel: "RESTORE NOW",
+                            icon: Icons.cloud_download_rounded,
+                          );
+                          if (confirmed == true && mounted) {
+                            final txProvider = Provider.of<TransactionProvider>(context, listen: false);
+                            final success = await txProvider.masterRestoreFromCloud();
+                            if (success && mounted) {
+                              CentralSyncEngine.instance.restartSubscriptions(isOwnerOrAdmin: true);
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text("✅ Cloud Data Restored Successfully!"),
+                                  backgroundColor: Colors.green,
+                                ),
+                              );
+                            }
+                          }
+                        },
+                  icon: const Icon(Icons.cloud_download_rounded, size: 15),
+                  label: const Text("RESTORE FROM CLOUD", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 9)),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ),

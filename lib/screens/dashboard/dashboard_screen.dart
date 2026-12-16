@@ -509,32 +509,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Row(
+                                      mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Text(
-                                          'Apna Hisaab',
-                                          style: TextStyle(
-                                            fontSize: 18,
-                                            fontWeight: FontWeight.w900,
-                                            color: profileProvider.textColor,
-                                            letterSpacing: -0.3,
+                                        Flexible(
+                                          child: Text(
+                                            'Apna Hisaab',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 17,
+                                              fontWeight: FontWeight.w900,
+                                              color: profileProvider.textColor,
+                                              letterSpacing: -0.3,
+                                            ),
                                           ),
                                         ),
                                         if (profileProvider.isSysAdmin) ...[
-                                          const SizedBox(width: 6),
+                                          const SizedBox(width: 4),
                                           Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                                             decoration: BoxDecoration(
                                               color: Colors.purple.withValues(alpha: 0.15),
                                               borderRadius: BorderRadius.circular(6),
                                             ),
-                                            child: const Text(
-                                              'ADMIN',
-                                              style: TextStyle(
-                                                color: Colors.purple,
-                                                fontSize: 9,
-                                                fontWeight: FontWeight.bold,
-                                              ),
-                                            ),
+                                            child: const Icon(Icons.admin_panel_settings,size: 20,),
                                           ),
                                         ],
                                       ],
@@ -1001,7 +999,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 );
                               },
                               child: Container(
-                                padding: const EdgeInsets.all(14),
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
                                 decoration: BoxDecoration(
                                   color: profileProvider.cardColor,
                                   borderRadius: BorderRadius.circular(16),
@@ -1010,28 +1008,32 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 child: Row(
                                   children: [
                                     Container(
-                                      padding: const EdgeInsets.all(8),
+                                      padding: const EdgeInsets.all(6),
                                       decoration: BoxDecoration(
                                         color: Colors.orange.withValues(alpha: 0.1),
                                         borderRadius: BorderRadius.circular(10),
                                       ),
-                                      child: const Icon(Icons.assignment_outlined, color: Colors.orange, size: 20),
+                                      child: const Icon(Icons.assignment_outlined, color: Colors.orange, size: 18),
                                     ),
-                                    const SizedBox(width: 10),
+                                    const SizedBox(width: 8),
                                     Expanded(
                                       child: Column(
                                         crossAxisAlignment: CrossAxisAlignment.start,
                                         children: [
                                           Text(
                                             '${lowStockItemsCount + pendingRemindersCount} Items to Buy',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
-                                              fontSize: 13,
+                                              fontSize: 12,
                                               fontWeight: FontWeight.w800,
                                               color: profileProvider.textColor,
                                             ),
                                           ),
                                           const Text(
-                                            'Low stock & purchase reminders',
+                                            'Low stock & reminders',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
                                             style: TextStyle(fontSize: 10, color: Colors.grey),
                                           ),
                                         ],
@@ -1042,7 +1044,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               ),
                             ),
                           ),
-                          const SizedBox(width: 12),
+                          const SizedBox(width: 8),
 
                           Expanded(
                             child: GestureDetector(
@@ -1053,7 +1055,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 );
                               },
                               child: Container(
-                                padding: const EdgeInsets.all(14),
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
                                 decoration: BoxDecoration(
                                   color: profileProvider.cardColor,
                                   borderRadius: BorderRadius.circular(16),
@@ -1062,28 +1064,32 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 child: Row(
                                   children: [
                                     Container(
-                                      padding: const EdgeInsets.all(8),
+                                      padding: const EdgeInsets.all(6),
                                       decoration: BoxDecoration(
                                         color: themeColor.withValues(alpha: 0.1),
                                         borderRadius: BorderRadius.circular(10),
                                       ),
-                                      child: Icon(Icons.people_outline_rounded, color: themeColor, size: 20),
+                                      child: Icon(Icons.people_outline_rounded, color: themeColor, size: 18),
                                     ),
-                                    const SizedBox(width: 10),
+                                    const SizedBox(width: 8),
                                     Expanded(
                                       child: Column(
                                         crossAxisAlignment: CrossAxisAlignment.start,
                                         children: [
                                           Text(
                                             '$totalStaffCount Staff Active',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
-                                              fontSize: 13,
+                                              fontSize: 12,
                                               fontWeight: FontWeight.w800,
                                               color: profileProvider.textColor,
                                             ),
                                           ),
                                           const Text(
                                             'Attendance',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
                                             style: TextStyle(fontSize: 10, color: Colors.grey),
                                           ),
                                         ],
@@ -1117,14 +1123,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(
-                              'Sales Trend & Peak Hours',
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w900,
-                                color: profileProvider.textColor,
+                            Expanded(
+                              child: Text(
+                                'Sales Trend',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w900,
+                                  color: profileProvider.textColor,
+                                ),
                               ),
                             ),
+                            const SizedBox(width: 6),
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                               decoration: BoxDecoration(
@@ -2445,44 +2456,269 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  void _showCloudBackupRestoreSheet(
+    BuildContext context,
+    SyncProvider sync,
+    ProfileProvider profile,
+  ) {
+    AppBottomSheet.show(
+      context: context,
+      profile: profile,
+      title: "CLOUD BACKUP & RESTORE",
+      child: StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final bool isAutoSyncEnabled = profile.syncMode != 'offline';
+
+          return Consumer<SyncProvider>(
+            builder: (context, syncProvider, child) {
+              final bool isSyncing = syncProvider.isSyncing;
+              final double progress = syncProvider.syncProgress;
+              final String statusText = syncProvider.syncStatus;
+
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // 1. AUTO CLOUD SYNC TOGGLE CARD
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    decoration: BoxDecoration(
+                      color: profile.themeColor.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: profile.themeColor.withValues(alpha: 0.2)),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              "Auto Cloud Sync",
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w900,
+                                color: profile.textColor,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              isAutoSyncEnabled ? "Enabled (Every 5 mins)" : "Disabled (Offline Mode)",
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: isAutoSyncEnabled ? Colors.green.shade700 : profile.secondaryTextColor,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                        Switch(
+                          value: isAutoSyncEnabled,
+                          activeColor: profile.themeColor,
+                          onChanged: isSyncing
+                              ? null
+                              : (val) async {
+                                  await profile.updateSyncMode(val ? 'auto' : 'offline');
+                                  setSheetState(() {});
+                                },
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // 2. LIVE PROGRESS BAR WITH PERCENTAGE & STATUS
+                  if (isSyncing) ...[
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: profile.themeColor.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: profile.themeColor.withValues(alpha: 0.3)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                "Synchronizing with Cloud...",
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: profile.textColor),
+                              ),
+                              Text(
+                                "${(progress * 100).toStringAsFixed(0)}%",
+                                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900, color: profile.themeColor),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: LinearProgressIndicator(
+                              value: progress > 0 ? progress : null,
+                              minHeight: 8,
+                              backgroundColor: profile.themeColor.withValues(alpha: 0.15),
+                              valueColor: AlwaysStoppedAnimation<Color>(profile.themeColor),
+                            ),
+                          ),
+                          if (statusText.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              statusText,
+                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: profile.secondaryTextColor),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                  ],
+
+                  // 3. DATA PROTECTION & STORAGE DETAILS
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4.0),
+                    child: Column(
+                      children: [
+                        Row(
+                          children: [
+                            Icon(Icons.shield_outlined, size: 18, color: profile.themeColor),
+                            const SizedBox(width: 10),
+                            Text(
+                              "Data Protection",
+                              style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: profile.textColor),
+                            ),
+                            const Spacer(),
+                            Text(
+                              "Securely synced with cloud",
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: profile.secondaryTextColor),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Icon(Icons.storage_rounded, size: 18, color: profile.themeColor),
+                            const SizedBox(width: 10),
+                            Text(
+                              "Storage",
+                              style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: profile.textColor),
+                            ),
+                            const Spacer(),
+                            Text(
+                              "Backup includes all transactions",
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: profile.secondaryTextColor),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+
+                  // 4. ACTION BUTTONS: SYNC NOW & RESTORE (DOES NOT AUTO-CLOSE POPUP)
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          onPressed: isSyncing
+                              ? null
+                              : () async {
+                                  final txProvider = Provider.of<TransactionProvider>(context, listen: false);
+                                  final itemProvider = Provider.of<ItemProvider>(context, listen: false);
+                                  final staffProvider = Provider.of<StaffProvider>(context, listen: false);
+                                  final reminderProvider = Provider.of<PurchaseReminderProvider>(context, listen: false);
+
+                                  try {
+                                    CentralSyncEngine.instance.processOutboxQueue();
+                                    CentralSyncEngine.instance.restartSubscriptions(isOwnerOrAdmin: true);
+                                    await syncProvider.manualSyncToCloud(context);
+
+                                    await Future.wait([
+                                      txProvider.fetchTransactions(),
+                                      itemProvider.fetchItems(),
+                                      staffProvider.fetchStaff(),
+                                      reminderProvider.fetchReminders(),
+                                    ]);
+
+                                    if (mounted) setState(() {});
+                                  } catch (e) {
+                                    debugPrint("Sync Now Error: $e");
+                                  }
+                                },
+                          icon: isSyncing
+                              ? SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                              : const Icon(Icons.cloud_upload_rounded, size: 18),
+                          label: Text(
+                            isSyncing ? "SYNCING..." : "SYNC NOW",
+                            style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12, letterSpacing: 0.5),
+                          ),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: profile.themeColor,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: isSyncing
+                              ? null
+                              : () async {
+                                  final confirmed = await AppBottomSheet.showAction(
+                                    context: context,
+                                    profile: profile,
+                                    title: "Restore Cloud Data?",
+                                    message: "This will download all sales, stock, and staff data from Cloud Firestore into your local database.",
+                                    confirmLabel: "RESTORE NOW",
+                                    icon: Icons.cloud_download_rounded,
+                                  );
+                                  if (confirmed == true && mounted) {
+                                    final txProvider = Provider.of<TransactionProvider>(context, listen: false);
+                                    final itemProvider = Provider.of<ItemProvider>(context, listen: false);
+                                    final staffProvider = Provider.of<StaffProvider>(context, listen: false);
+                                    final reminderProvider = Provider.of<PurchaseReminderProvider>(context, listen: false);
+
+                                    final success = await syncProvider.fullRestoreFromServer(context);
+                                    if (success && mounted) {
+                                      CentralSyncEngine.instance.restartSubscriptions(isOwnerOrAdmin: true);
+                                      await Future.wait([
+                                        txProvider.fetchTransactions(),
+                                        itemProvider.fetchItems(),
+                                        staffProvider.fetchStaff(),
+                                        reminderProvider.fetchReminders(),
+                                      ]);
+                                      if (mounted) setState(() {});
+                                    }
+                                  }
+                                },
+                          icon: const Icon(Icons.cloud_download_rounded, size: 18, color: Colors.teal),
+                          label: const Text("RESTORE", style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12, color: Colors.teal, letterSpacing: 0.5)),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            side: const BorderSide(color: Colors.teal, width: 1.5),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                ],
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+
   Widget _buildCloudSyncIconButton(SyncProvider sync, ProfileProvider profile) {
-    final txProvider = Provider.of<TransactionProvider>(context, listen: false);
-    final itemProvider = Provider.of<ItemProvider>(context, listen: false);
-    final staffProvider = Provider.of<StaffProvider>(context, listen: false);
-    final reminderProvider = Provider.of<PurchaseReminderProvider>(context, listen: false);
-
     return InkWell(
-      onTap: () async {
-        try {
-          // 1. Trigger Outbox Queue Flush & Re-subscribe Streams
-          CentralSyncEngine.instance.processOutboxQueue();
-          CentralSyncEngine.instance.restartSubscriptions(isOwnerOrAdmin: true);
-
-          // 2. Refetch all local Providers from SQLite
-          await Future.wait([
-            txProvider.fetchTransactions(),
-            itemProvider.fetchItems(),
-            staffProvider.fetchStaff(),
-            reminderProvider.fetchReminders(),
-          ]);
-
-          if (mounted) setState(() {});
-
-          final timeStr = DateFormat('hh:mm:ss a').format(DateTime.now());
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('⚡ Real-Time Cloud Sync Refreshed • $timeStr'),
-                behavior: SnackBarBehavior.floating,
-                duration: const Duration(seconds: 2),
-                backgroundColor: Colors.green.shade800,
-              ),
-            );
-          }
-        } catch (e) {
-          debugPrint("Cloud Sync Button Tap Error: $e");
-        }
-      },
+      onTap: () => _showCloudBackupRestoreSheet(context, sync, profile),
       borderRadius: BorderRadius.circular(20),
       child: Container(
         padding: const EdgeInsets.all(8),

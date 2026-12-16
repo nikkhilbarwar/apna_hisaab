@@ -266,15 +266,38 @@ class _StaffScreenState extends State<StaffScreen> {
     StaffModel staff,
     ProfileProvider profile,
   ) {
-    final String staffCode =
-        staff.staffCode.isNotEmpty ? staff.staffCode : 'STF_${staff.id}';
+    // 1. Business Initials
+    String initials = "AH";
+    final bName = profile.businessName.trim();
+    if (bName.isNotEmpty) {
+      final parts = bName.split(' ');
+      if (parts.length >= 2 && parts[0].isNotEmpty && parts[1].isNotEmpty) {
+        initials = '${parts[0][0]}${parts[1][0]}'.toUpperCase();
+      } else if (parts.isNotEmpty && parts[0].isNotEmpty) {
+        initials = bName.substring(0, math.min(2, bName.length)).toUpperCase();
+      }
+    }
+
+    final int numSuffix = 100 + (staff.id ?? 1);
+    final String staffCode = staff.staffCode.isNotEmpty
+        ? staff.staffCode
+        : "$initials-$numSuffix";
+
+    // 2. Last 4 digits of License Key + Last 2 digits of staff code
+    String licKey = profile.licenseKey.trim().replaceAll(RegExp(r'[^0-9A-Za-z]'), '');
+    String licLast4 = licKey.length >= 4 ? licKey.substring(licKey.length - 4) : "1234";
+    String codeLast2 = numSuffix.toString().substring(numSuffix.toString().length - 2);
+    final String loginPin = staff.loginPin.isNotEmpty
+        ? staff.loginPin
+        : "$licLast4$codeLast2";
+
     final String qrPayload =
         'APNA_HISAAB_STAFF_QR:${profile.licenseKey}:$staffCode:${staff.id}';
 
     AppBottomSheet.show(
       context: context,
       profile: profile,
-      title: "${staff.name}'s Login QR Code",
+      title: "${staff.name}'s Credentials",
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -285,7 +308,7 @@ class _StaffScreenState extends State<StaffScreen> {
               borderRadius: BorderRadius.circular(20),
             ),
             child: Text(
-              "${staff.role.toUpperCase()} • CODE: $staffCode",
+              "${staff.role.toUpperCase()} • $staffCode",
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.bold,
@@ -293,11 +316,11 @@ class _StaffScreenState extends State<StaffScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 16),
 
           // Display Staff QR Code
           Container(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
               color: Colors.white,
               borderRadius: BorderRadius.circular(24),
@@ -312,14 +335,72 @@ class _StaffScreenState extends State<StaffScreen> {
             child: QrImageView(
               data: qrPayload,
               version: QrVersions.auto,
-              size: 200.0,
+              size: 180.0,
               backgroundColor: Colors.white,
             ),
           ),
           const SizedBox(height: 16),
 
+          // READ-ONLY CREDENTIALS ROW (STAFF CODE & LOGIN PIN)
+          Row(
+            children: [
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: profile.scaffoldColor,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: profile.isDarkMode ? Colors.white10 : Colors.grey.shade200),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.badge_outlined, size: 18, color: profile.themeColor),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text("Staff Code", style: TextStyle(fontSize: 10, color: profile.secondaryTextColor, fontWeight: FontWeight.bold)),
+                            Text(staffCode, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900, color: profile.textColor)),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: profile.scaffoldColor,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: profile.isDarkMode ? Colors.white10 : Colors.grey.shade200),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.pin_outlined, size: 18, color: Colors.orange),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text("Login PIN", style: TextStyle(fontSize: 10, color: profile.secondaryTextColor, fontWeight: FontWeight.bold)),
+                            Text(loginPin, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900, color: profile.textColor)),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+
           Text(
-            "Have ${staff.name} scan this QR code using their camera from the Staff Login screen to log in instantly.",
+            "Scan QR code or use the Staff Code & PIN above to log in on the staff device.",
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 12,
@@ -327,7 +408,7 @@ class _StaffScreenState extends State<StaffScreen> {
               height: 1.4,
             ),
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 20),
 
           ElevatedButton(
             onPressed: () => Navigator.pop(context),
@@ -457,38 +538,6 @@ class _StaffScreenState extends State<StaffScreen> {
                 const SizedBox(height: 16),
 
                 if (loginEnabled) ...[
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: codeController,
-                          decoration: InputDecoration(
-                            labelText: "Staff Code",
-                            prefixIcon: const Icon(Icons.badge_outlined),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: TextField(
-                          controller: pinController,
-                          keyboardType: TextInputType.number,
-                          decoration: InputDecoration(
-                            labelText: "Login PIN",
-                            prefixIcon: const Icon(Icons.pin_outlined),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 20),
-
                   // PERMISSION GROUPS
                   const Text(
                     "POS & BILLING PERMISSIONS",
@@ -2252,8 +2301,6 @@ class _StaffScreenState extends State<StaffScreen> {
     final salaryController = TextEditingController(text: staff != null ? staff.monthlySalary.toStringAsFixed(0) : '');
     final advanceController = TextEditingController(text: staff != null ? staff.advance.toStringAsFixed(0) : '');
     final contactController = TextEditingController(text: staff?.contact);
-    final codeController = TextEditingController(text: staff?.staffCode);
-    final pinController = TextEditingController(text: staff?.loginPin);
     final shiftController = TextEditingController(text: staff?.shiftInfo ?? '8h (9 AM - 5 PM)');
 
     String selectedRole = staff?.role ?? 'Head Cook';
@@ -2396,6 +2443,26 @@ class _StaffScreenState extends State<StaffScreen> {
               ElevatedButton(
                 onPressed: () {
                   if (nameController.text.isNotEmpty) {
+                    // Auto-generate Staff Code & PIN Formula
+                    String initials = "AH";
+                    final bName = profileProvider.businessName.trim();
+                    if (bName.isNotEmpty) {
+                      final parts = bName.split(' ');
+                      if (parts.length >= 2 && parts[0].isNotEmpty && parts[1].isNotEmpty) {
+                        initials = '${parts[0][0]}${parts[1][0]}'.toUpperCase();
+                      } else if (parts.isNotEmpty && parts[0].isNotEmpty) {
+                        initials = bName.substring(0, math.min(2, bName.length)).toUpperCase();
+                      }
+                    }
+
+                    final int numSuffix = 100 + (staff?.id ?? (staffProvider.staffList.length + 1));
+                    final String autoCode = staff?.staffCode.isNotEmpty == true ? staff!.staffCode : "$initials-$numSuffix";
+
+                    String licKey = profileProvider.licenseKey.trim().replaceAll(RegExp(r'[^0-9A-Za-z]'), '');
+                    String licLast4 = licKey.length >= 4 ? licKey.substring(licKey.length - 4) : "1234";
+                    String codeLast2 = numSuffix.toString().substring(numSuffix.toString().length - 2);
+                    final String autoPin = staff?.loginPin.isNotEmpty == true ? staff!.loginPin : "$licLast4$codeLast2";
+
                     final newStaff = StaffModel(
                       id: staff?.id,
                       name: nameController.text,
@@ -2408,8 +2475,8 @@ class _StaffScreenState extends State<StaffScreen> {
                       imagePath: currentImagePath,
                       isDeleted: staff?.isDeleted ?? 0,
                       isLoginEnabled: isLoginEnabled,
-                      staffCode: codeController.text,
-                      loginPin: pinController.text,
+                      staffCode: autoCode,
+                      loginPin: autoPin,
                       permissions: jsonEncode(tempPermissions),
                       shiftInfo: shiftController.text.trim().isNotEmpty ? shiftController.text.trim() : '8h (9 AM - 5 PM)',
                     );

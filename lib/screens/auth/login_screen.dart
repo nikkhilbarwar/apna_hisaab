@@ -622,6 +622,7 @@ class _LoginScreenState extends State<LoginScreen>
           TextFormField(
             controller: _passwordController,
             obscureText: _obscurePassword,
+            textInputAction: TextInputAction.done,
             style: const TextStyle(fontSize: 14),
             decoration: InputDecoration(
               hintText: "••••••••",
@@ -635,8 +636,15 @@ class _LoginScreenState extends State<LoginScreen>
                   color: Colors.grey,
                   size: 20,
                 ),
-                onPressed: () =>
-                    setState(() => _obscurePassword = !_obscurePassword),
+                onPressed: () {
+                  final selection = _passwordController.selection;
+                  setState(() {
+                    _obscurePassword = !_obscurePassword;
+                  });
+                  if (selection.start >= 0 && selection.end >= 0 && selection.end <= _passwordController.text.length) {
+                    _passwordController.selection = selection;
+                  }
+                },
               ),
               filled: true,
               fillColor: const Color(0xFFF9F9FB),

@@ -247,6 +247,7 @@ class TransactionProvider with ChangeNotifier {
 
   Future<void> fetchTransactions() async {
     try {
+      await DatabaseHelper.instance.cleanupDuplicateTransactions();
       _allTransactions = await DatabaseHelper.instance.getAllTransactions();
       notifyListeners();
     } catch (e) {

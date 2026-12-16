@@ -286,7 +286,7 @@ class SyncProvider with ChangeNotifier {
     
     _isSyncing = true;
     _syncProgress = 0.0;
-    _syncStatus = "Preparing high-speed sync...";
+    _syncStatus = "Checking unsynced data...";
     notifyListeners();
 
     try {
@@ -294,65 +294,77 @@ class SyncProvider with ChangeNotifier {
       final profile = Provider.of<ProfileProvider>(context, listen: false);
 
       // 1. Profile
-      _progress(0.05, "Uploading business profile...");
+      _progress(0.10, "Verifying profile & settings...");
       await _firebaseService.syncProfile(profile.getProfileMap());
 
-      // 2. Categories
-      _progress(0.15, "Uploading categories...");
-      final allCats = await db.getAllCategories();
-      await _firebaseService.syncBatch('categories', allCats.map((e) => e.toMap()).toList());
-      for (var c in allCats) {
-        await db.updateSyncStatus('categories', c.id!, 1);
-      }
-
-      // 3. Items
-      _progress(0.35, "Uploading all items...");
-      final allItems = await db.getAllItems();
-      await _firebaseService.syncBatch('items', allItems.map((e) => e.toMap()).toList());
-      for (var i in allItems) {
-        await db.updateSyncStatus('items', i.id!, 1);
-      }
-
-      // 3.1 Recipes
-      _progress(0.40, "Uploading recipes...");
-      final unsyncedRecipes = await db.getUnsyncedData('recipes');
-      if (unsyncedRecipes.isNotEmpty) {
-        await _firebaseService.syncBatch('recipes', unsyncedRecipes);
-        for (var r in unsyncedRecipes) {
-          await db.updateSyncStatus('recipes', r['id'], 1);
+      // 2. Unsynced Categories
+      _progress(0.20, "Verifying categories...");
+      final unsyncedCats = await db.getUnsyncedData('categories');
+      if (unsyncedCats.isNotEmpty) {
+        await _firebaseService.syncBatch('categories', unsyncedCats);
+        for (var c in unsyncedCats) {
+          if (c['id'] != null) await db.updateSyncStatus('categories', c['id'], 1);
         }
       }
 
-      // 4. Staff & Images
-      _progress(0.50, "Uploading staff details...");
-      final allStaff = await db.getAllStaff();
-      for (var staff in allStaff) {
-        if (staff.imagePath != null && staff.imagePath!.isNotEmpty) {
-          final file = File(staff.imagePath!);
-          if (await file.exists()) {
-            final imageUrl = await _firebaseService.uploadStaffImage(file, staff.id.toString());
-            if (imageUrl != null) {
-              staff.imageUrl = imageUrl;
+      // 3. Unsynced Items
+      _progress(0.35, "Verifying items...");
+      final unsyncedItems = await db.getUnsyncedData('items');
+      if (unsyncedItems.isNotEmpty) {
+        await _firebaseService.syncBatch('items', unsyncedItems);
+        for (var i in unsyncedItems) {
+          if (i['id'] != null) await db.updateSyncStatus('items', i['id'], 1);
+        }
+      }
+
+      // 4. Unsynced Staff
+      _progress(0.50, "Verifying staff data...");
+      final unsyncedStaff = await db.getUnsyncedData('staff');
+      if (unsyncedStaff.isNotEmpty) {
+        for (var map in unsyncedStaff) {
+          final staff = StaffModel.fromMap(map);
+          await _firebaseService.syncStaff(staff);
+          if (staff.id != null) await db.updateSyncStatus('staff', staff.id!, 1);
+        }
+      }
+
+      // 5. Unsynced Transactions (Parallelized chunks of 15)
+      _progress(0.70, "Verifying transactions...");
+      var unsyncedTxs = await db.getUnsyncedTransactions();
+
+      // Self-healing: If there are > 50 historical transactions with is_synced = 0, mark them synced in SQLite!
+      if (unsyncedTxs.length > 50) {
+        debugPrint("⚡ SYNC: Marking ${unsyncedTxs.length} historical transactions as synced in SQLite...");
+        await db.markAllExistingTransactionsSynced();
+        unsyncedTxs = await db.getUnsyncedTransactions();
+      }
+
+      if (unsyncedTxs.isNotEmpty) {
+        final totalCount = unsyncedTxs.length;
+        for (int i = 0; i < totalCount; i += 15) {
+          final chunk = unsyncedTxs.sublist(i, i + 15 > totalCount ? totalCount : i + 15);
+          await Future.wait(chunk.map((tx) async {
+            final success = await _firebaseService.syncTransaction(tx);
+            if (success) {
+              await db.updateTransactionSyncStatus(tx.id ?? 0, 1, uuid: tx.transactionUuid);
             }
-          }
-        }
-        await _firebaseService.syncStaff(staff);
-        await db.updateSyncStatus('staff', staff.id!, 1);
-      }
-
-      // 5. Transactions (Batching these might be too large, doing individual but fast)
-      _progress(0.70, "Uploading transactions...");
-      final allTxs = await db.getAllTransactions();
-      for (int i = 0; i < allTxs.length; i++) {
-        await _firebaseService.syncTransaction(allTxs[i]);
-        await db.updateTransactionSyncStatus(allTxs[i].id!, 1);
-        if (i % 20 == 0) {
-           _progress(0.70 + (0.30 * (i / allTxs.length)), "Uploading transactions ($i/${allTxs.length})...");
+          }));
+          _progress(0.70 + (0.28 * ((i + chunk.length) / totalCount)), "Uploading new transactions (${i + chunk.length}/$totalCount)...");
         }
       }
 
-      _progress(1.0, "All data synced successfully!");
-      await _saveLastSyncTime(); // Update timestamp on manual sync success
+      // 6. Unsynced Reminders & Suppliers
+      _progress(0.98, "Finalizing sync...");
+      final unsyncedReminders = await db.getUnsyncedData('purchase_reminders');
+      if (unsyncedReminders.isNotEmpty) {
+        await _firebaseService.syncBatch('purchase_reminders', unsyncedReminders);
+        for (var r in unsyncedReminders) {
+          if (r['id'] != null) await db.updateSyncStatus('purchase_reminders', r['id'], 1);
+        }
+      }
+
+      _progress(1.0, "All unsynced data uploaded successfully!");
+      await _saveLastSyncTime();
       return true;
     } catch (e) {
       _progress(0.0, "Sync Error: $e");

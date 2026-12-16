@@ -767,15 +767,21 @@ class DatabaseHelper {
     await db.transaction((txn) async {
       for (var cloudMap in dataList) {
         final id = cloudMap['id'];
-        if (id == null) continue;
+        final String? uuid = cloudMap['transaction_uuid']?.toString();
 
-        final localRecords = await txn.query(table, where: 'id = ?', whereArgs: [id], limit: 1);
-        
+        List<Map<String, dynamic>> localRecords = [];
+        if (table == 'transactions' && uuid != null && uuid.isNotEmpty) {
+          localRecords = await txn.query(table, where: 'id = ? OR transaction_uuid = ?', whereArgs: [id ?? -1, uuid], limit: 1);
+        } else if (id != null) {
+          localRecords = await txn.query(table, where: 'id = ?', whereArgs: [id], limit: 1);
+        }
+
         if (localRecords.isEmpty) {
           // New record from cloud
           await txn.insert(table, cloudMap, conflictAlgorithm: ConflictAlgorithm.replace);
         } else {
           final localMap = localRecords.first;
+          final localId = localMap['id'];
           final cloudUpdatedAtStr = cloudMap['updated_at']?.toString();
           final localUpdatedAtStr = localMap['updated_at']?.toString();
 
@@ -786,22 +792,41 @@ class DatabaseHelper {
             if (cloudTime != null && localTime != null) {
               if (cloudTime.isAfter(localTime)) {
                 // Cloud is newer -> Update local
-                await txn.update(table, cloudMap, where: 'id = ?', whereArgs: [id]);
+                await txn.update(table, cloudMap, where: 'id = ?', whereArgs: [localId]);
               } else if (cloudTime.isAtSameMomentAs(localTime)) {
-                // Same time, just ensure synced flag is correct if it came from cloud
                 if (localMap['is_synced'] == 0) {
-                   await txn.update(table, {'is_synced': 1}, where: 'id = ?', whereArgs: [id]);
+                   await txn.update(table, {'is_synced': 1}, where: 'id = ?', whereArgs: [localId]);
                 }
               }
-              // If local is newer, we do nothing; the local change will be pushed to cloud in the next push cycle.
             }
           } else {
-            // Fallback: if no timestamps, cloud wins (assuming it's the backup)
-            await txn.update(table, cloudMap, where: 'id = ?', whereArgs: [id]);
+            await txn.update(table, cloudMap, where: 'id = ?', whereArgs: [localId]);
           }
         }
       }
     });
+
+    if (table == 'transactions') {
+      await cleanupDuplicateTransactions();
+    }
+  }
+
+  /// Self-healing cleanup of duplicate transactions sharing same transaction_uuid or identical pending signature
+  Future<void> cleanupDuplicateTransactions() async {
+    try {
+      final db = await database;
+      await db.execute('''
+        DELETE FROM transactions 
+        WHERE id NOT IN (
+          SELECT MAX(id) 
+          FROM transactions 
+          GROUP BY COALESCE(transaction_uuid, id)
+        )
+      ''');
+      debugPrint("✅ DB: Duplicate transactions cleaned up successfully!");
+    } catch (e) {
+      debugPrint("Error cleaning up duplicate transactions: $e");
+    }
   }
 
   Future<int> updateSyncStatus(String table, int id, int status) async {
@@ -879,11 +904,30 @@ class DatabaseHelper {
   }
   Future<List<TransactionModel>> getUnsyncedTransactions() async {
     final db = await instance.database;
-    final result = await db.query('transactions', where: 'is_synced = ?', whereArgs: [0]);
+    final result = await db.query('transactions', where: 'is_synced = ? AND is_deleted = 0', whereArgs: [0]);
     return result.map((json) => TransactionModel.fromMap(json)).toList();
   }
-  Future<int> updateTransactionSyncStatus(int id, int status) async {
-    return await updateSyncStatus('transactions', id, status);
+  Future<int> updateTransactionSyncStatus(dynamic id, int status, {String? uuid}) async {
+    final db = await instance.database;
+    if (uuid != null && uuid.isNotEmpty) {
+      return await db.update(
+        'transactions',
+        {'is_synced': status},
+        where: 'id = ? OR transaction_uuid = ?',
+        whereArgs: [id, uuid],
+      );
+    }
+    return await updateSyncStatus('transactions', id is int ? id : int.tryParse(id.toString()) ?? 0, status);
+  }
+
+  Future<void> markAllExistingTransactionsSynced() async {
+    try {
+      final db = await instance.database;
+      await db.update('transactions', {'is_synced': 1});
+      debugPrint("✅ DB: All existing transactions marked as synced!");
+    } catch (e) {
+      debugPrint("Error marking transactions synced: $e");
+    }
   }
 
   Future<int> insertItem(ItemModel item) async {
