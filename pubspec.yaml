@@ -1,7 +1,7 @@
 name: apna_hisaab
 description: "Professional Cart Sale Management App"
 publish_to: 'none'
-version: 1.0.5+35
+version: 1.0.5+36
 
 environment:
   sdk: ^3.11.1

@@ -295,7 +295,11 @@ class SyncProvider with ChangeNotifier {
 
       // 1. Profile
       _progress(0.10, "Verifying profile & settings...");
-      await _firebaseService.syncProfile(profile.getProfileMap());
+      try {
+        await _firebaseService.syncProfile(profile.getProfileMap()).timeout(const Duration(milliseconds: 1500));
+      } catch (e) {
+        debugPrint("Profile sync timeout/skip: $e");
+      }
 
       // 2. Unsynced Categories
       _progress(0.20, "Verifying categories...");
